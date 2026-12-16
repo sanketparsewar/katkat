@@ -324,7 +324,7 @@ fun AppNotificationEntity.toDomain(): com.example.data.model.KatkatNotification 
     type = try {
       com.example.data.model.KatkatNotificationType.valueOf(type)
     } catch (e: Exception) {
-      Log.w("Entities", "Error parsing notification type: ${e.message}")
+      Log.w("Entities", "Error parsing notification type")
       com.example.data.model.KatkatNotificationType.SYSTEM_NOTIFICATION
     },
     title = title,
@@ -374,7 +374,7 @@ fun PaymentTransactionEntity.toDomain(): com.example.data.model.PaymentTransacti
     tier = try {
       com.example.data.model.SubscriptionTier.valueOf(tierName)
     } catch (e: Exception) {
-      Log.w("Entities", "Error parsing subscription tier: ${e.message}")
+      Log.w("Entities", "Error parsing subscription tier")
       com.example.data.model.SubscriptionTier.FREE
     },
     isAnnual = isAnnual,
@@ -382,13 +382,13 @@ fun PaymentTransactionEntity.toDomain(): com.example.data.model.PaymentTransacti
     method = try {
       com.example.data.model.PaymentMethodType.valueOf(methodName)
     } catch (e: Exception) {
-      Log.w("Entities", "Error parsing payment method: ${e.message}")
+      Log.w("Entities", "Error parsing payment method")
       com.example.data.model.PaymentMethodType.UPI
     },
     status = try {
       com.example.data.model.PaymentStatus.valueOf(statusName)
     } catch (e: Exception) {
-      Log.w("Entities", "Error parsing payment status: ${e.message}")
+      Log.w("Entities", "Error parsing payment status")
       com.example.data.model.PaymentStatus.SUCCESS
     },
     timestamp = timestamp,

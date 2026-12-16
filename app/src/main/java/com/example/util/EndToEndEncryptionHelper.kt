@@ -109,7 +109,7 @@ object EndToEndEncryptionHelper {
 
       E2E_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
     } catch (e: Exception) {
-      Log.w(TAG, "Encryption notice: ${e.message}")
+      Log.w(TAG, "Encryption notice")
       plainText
     }
   }
@@ -189,7 +189,7 @@ object EndToEndEncryptionHelper {
     }
 
     return if (currentText.startsWith(E2E_PREFIX)) {
-      Log.w(TAG, "Decryption notice (unauthorized or mismatched keys for participants $userA, $userB)")
+      Log.w(TAG, "Decryption notice (unauthorized or mismatched keys for participants")
       "[Encrypted Message - Content Restricted]"
     } else {
       currentText

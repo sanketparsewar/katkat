@@ -67,12 +67,12 @@ class KatkatApplication : Application(), ImageLoaderFactory {
         )
       }
     } catch (t: Throwable) {
-      Log.w("KatkatApplication", "FirebaseApp initialization notice: ${t.message}")
+      Log.w("KatkatApplication", "FirebaseApp initialization notice")
     }
     try {
       com.example.util.PushNotificationHelper.createNotificationChannel(this)
     } catch (t: Throwable) {
-      Log.w("KatkatApplication", "Notification channel creation notice: ${t.message}")
+      Log.w("KatkatApplication", "Notification channel creation notice")
     }
   }
 

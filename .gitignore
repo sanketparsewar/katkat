@@ -21,3 +21,7 @@ debug.keystore
 google-services.json
 firebase-debug*.log
 .firebase/
+*-debug.log
+*.p12
+*.dpapi
+rules-tests/node_modules/

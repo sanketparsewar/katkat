@@ -55,7 +55,7 @@ class NetworkMonitor(private val context: Context) {
       try {
         cm.unregisterNetworkCallback(callback)
       } catch (e: Exception) {
-        Log.w("NetworkMonitor", "Error unregistering network callback: ${e.message}")
+        Log.w("NetworkMonitor", "Error unregistering network callback")
       }
     }
   }.distinctUntilChanged()

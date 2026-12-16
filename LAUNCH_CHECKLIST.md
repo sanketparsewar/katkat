@@ -2,6 +2,17 @@
 
 **Hold public release.** Checked boxes describe completed work in this checkout. Open boxes are required checks or unresolved work. Use a separate staging project, synthetic adult test profiles and two devices. Record the build, device, tester, date and evidence on each run. Stop rollout on any account mix-up, data exposure, failed safety control or payment discrepancy.
 
+## Release candidate on 16 December 2026
+
+- [x] Created a new upload identity outside the checkout. The Windows user owns the key directory and Windows DPAPI protects the password. Use [build-candidate.ps1](build-candidate.ps1) on the same PC or inject KEYSTORE_PATH, STORE_PASSWORD and KEY_PASSWORD through the build environment. Back up the private key and password securely before changing PCs.
+- [x] Detected unrestricted production Firestore access and public Storage reads. Replaced the open rules in mobile-app-be8a4 and compared the two deployed sources with the tested files. Both matched. This check did not inspect user records or determine prior exposure.
+- [x] All five [Firebase emulator test groups](rules-tests/access.test.cjs) passed, including private profile isolation, bounded discovery, two-way blocks, mutual likes, chat membership, report privacy and photo ownership. To repeat, run `npm ci --prefix rules-tests` then `firebase emulators:exec --project demo-katkat --only firestore,storage "node --test rules-tests/access.test.cjs"` from the project root using Node 22 and Java 21.
+- [x] Removed interpolated values from app log statements and removed third-party IP and coordinate fallback lookups. Denied location access now produces an unavailable result.
+- [ ] Review the earlier open-access period with the project owner. Check available access logs, backup integrity, existing matches, user privileges, archived records and outstanding photo download links. Replace compromised credentials and revoke exposed download links. The rules do not invalidate previously shared download URLs.
+- [ ] Run a test-track upgrade. Older discovery clients cannot list the protected collection. The updated app publishes an index entry when an eligible owner saves a profile. Ask returning beta members to review and save their profiles. Do not bulk-publish historical data without review. A maximum of 120 index references is queried and each visible profile incurs a separate server read.
+- [ ] Verify release sign-in using the Play app-signing certificate and Play Integrity. The upload key differs from the debug key. Preserve existing test data and avoid installing over an incompatible signature.
+- [ ] Keep paid checkout disabled until billing is verified. Client writes to subscriptions, payments and other users' notifications are denied. Add trusted notification fan-out and verified billing before enabling these features. The three policy routes returned HTTP 200 with the same app shell. Review the rendered text and contact links before publishing.
+
 ## SMS follow-up on 16 December 2026
 
 - [x] Closed the emulator. Replaced delivery claims with SMS request status, added Firebase’s resend token and limited input to India.
@@ -50,7 +61,8 @@ The installed debug signing certificate can be compared with Firebase using thes
 - [x] Remove local OTP success, anonymous sign-in and startup collection purge. Require a phone-authenticated UID for profile access and uploads. Disable cleartext traffic, automatic backup and external sync broadcasts. Restrict camera sharing to a dedicated folder.
 - [x] Separate discovery reads from private users and deleted_accounts. Publish coarse coordinates and filter ineligible ages. Use deleted_ids for deletion signals.
 - [ ] Back up staging data. Reconcile old phone-derived IDs to verified UIDs with owner review. Rebuild discovery_profiles without precise coordinates, add isOnboardingCompleted, migrate deleted_ids and retire legacy duplicates. Ensure unverified profiles stay hidden. Test rollback before production migration.
-- [ ] Deploy and test deny-by-default database and storage rules. Restrict private documents and archives to their owner. Validate public fields, age, UID, image type and size. Restrict chats to active, unblocked matches. Make verification, paid status, quotas, moderation and notification fan-out server-controlled. Check denied operations with the Firebase emulator suite.
+- [x] Deploy and test deny-by-default database and storage rules. Restrict private documents and archives to their owner. Check declared age, public field names, UID, image metadata and size. Restrict chats to active, unblocked matches.
+- [ ] Validate actual image bytes and moderation status on a trusted server. Enforce age assurance, quotas, moderation, billing and notification fan-out on the backend.
 - [ ] Redact phone numbers, tokens, location, chat content and photo URLs from logs. Review local caches, device transfer, image access expiry and session revocation. Replace ID-derived message keys with a reviewed protocol before claiming end-to-end encryption.
 
 ## 3. Sign in and create a profile

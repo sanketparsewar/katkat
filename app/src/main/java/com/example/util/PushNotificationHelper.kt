@@ -130,7 +130,7 @@ object PushNotificationHelper {
     } catch (_: SecurityException) {
       // Handled if permissions revoked at runtime
     } catch (e: Exception) {
-      Log.w("PushNotificationHelper", "Error sending notification: ${e.message}")
+      Log.w("PushNotificationHelper", "Error sending notification")
     }
   }
 }

@@ -45,7 +45,7 @@ class KatkatNotificationSyncService : Service() {
           context.startService(intent)
         }
       } catch (e: Exception) {
-        Log.w(TAG, "Notice starting sync service: ${e.message}")
+        Log.w(TAG, "Notice starting sync service")
         // Fallback: schedule alarm tick to perform direct sync in background
         KatkatNotificationReceiver.scheduleAlarmKeepAlive(context)
       }
@@ -120,7 +120,7 @@ class KatkatNotificationSyncService : Service() {
         startForeground(NOTIFICATION_ID, notification)
       }
     } catch (e: Exception) {
-      Log.w(TAG, "startForeground notice: ${e.message}")
+      Log.w(TAG, "startForeground notice")
     }
   }
 
@@ -132,10 +132,10 @@ class KatkatNotificationSyncService : Service() {
         if (user != null && user.isOnboardingCompleted && user.id.isNotBlank()) {
           val repo = KatkatRepository.getInstance(applicationContext)
           repo.startRealtimeCloudSync(user.id)
-          Log.d(TAG, "Background realtime cloud sync active for user: ${user.id}")
+          Log.d(TAG, "Background realtime cloud sync active for user")
         }
       } catch (e: Exception) {
-        Log.w(TAG, "Error starting background observation: ${e.message}")
+        Log.w(TAG, "Error starting background observation")
       }
     }
   }
@@ -176,7 +176,7 @@ class KatkatNotificationSyncService : Service() {
         )
       }
     } catch (e: Exception) {
-      Log.w(TAG, "onTaskRemoved alarm scheduling notice: ${e.message}")
+      Log.w(TAG, "onTaskRemoved alarm scheduling notice")
     }
   }
 

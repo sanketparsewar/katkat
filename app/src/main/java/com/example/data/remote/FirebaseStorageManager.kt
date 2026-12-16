@@ -129,7 +129,7 @@ class FirebaseStorageManager {
       finalBitmap.recycle()
       outputStream.toByteArray()
     } catch (e: Throwable) {
-      Log.w(tag, "Error compressing image from URI: ${e.message}")
+      Log.w(tag, "Error compressing image from URI")
       null
     }
   }
@@ -161,7 +161,7 @@ class FirebaseStorageManager {
       }
       outputStream.toByteArray()
     } catch (e: Throwable) {
-      Log.w(tag, "Error compressing bitmap: ${e.message}")
+      Log.w(tag, "Error compressing bitmap")
       ByteArray(0)
     }
   }

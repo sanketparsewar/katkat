@@ -97,7 +97,7 @@ object HapticHelper {
         }
       }
     } catch (e: Exception) {
-      Log.w("HapticHelper", "Error vibrating: ${e.message}")
+      Log.w("HapticHelper", "Error vibrating")
     }
   }
 

@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function phone() {
+      return request.auth != null && request.auth.token.phone_number.matches('[+]91[0-9]{10}');
+    }
+    function me() { return request.auth.uid; }
+    function owner(id) { return phone() && me() == id; }
+    function validId(id) { return id is string && id.matches('[A-Za-z0-9-]{1,128}'); }
+    function adult(d) { return d.age is int && d.age >= 18 && d.age <= 80; }
+    function active(id) {
+      let d = get(/databases/$(database)/documents/users/$(id)).data;
+      return d.id == id && adult(d) && d.isPhoneVerified == true &&
+        d.isOnboardingCompleted == true && d.isAccountDisabled == false;
+    }
+    function visible(a,b) {
+      return !exists(/databases/$(database)/documents/blocks/$(a + '_' + b)) &&
+        !exists(/databases/$(database)/documents/blocks/$(b + '_' + a));
+    }
+    function pair(a,b) {
+      return phone() && (me() == a || me() == b) && a != b &&
+        validId(a) && validId(b) && visible(a,b) && active(a) && active(b);
+    }
+    function profile(d,id) {
+      return owner(id) && d.id == id && adult(d) && d.isPhoneVerified == true &&
+        d.countryCode == '+91' && d.countryCode + d.phoneNumber == request.auth.token.phone_number &&
+        d.name is string && d.name.size() > 0 && d.name.size() <= 100 &&
+        d.photos is list && d.photos.size() <= 10 && d.isAccountDisabled is bool;
+    }
+    function profileFields() {
+      return ['id','name','age','gender','pronouns','bio','occupation','education','hometown',
+        'height','zodiac','datingIntention','drinking','smoking','pets','passions','photos',
+        'promptQuestion','promptAnswer','isOnboardingCompleted','phoneNumber','countryCode',
+        'email','dob','currentLocationCity','currentLocationCountry','latitude','longitude',
+        'isPhoneVerified','isAccountDisabled','isPaused','isProfileHidden','profileCompletionPercent',
+        'maxDistanceKm','minAgePreference','maxAgePreference','interestedInGender','preferDatingIntention',
+        'preferDrinking','preferSmoking','preferZodiac','updatedAt'];
+    }
+    match /users/{uid} {
+      allow get: if owner(uid);
+      allow create: if profile(request.resource.data,uid) && request.resource.data.keys().hasOnly(profileFields());
+      allow update: if profile(request.resource.data,uid) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(profileFields());
+      allow delete: if owner(uid) && !existsAfter(/databases/$(database)/documents/discovery_profiles/$(uid));
+      match /subscription/{id} { allow read: if owner(uid); }
+      match /payments/{id} { allow read: if owner(uid); }
+      match /notifications/{id} {
+        allow read, delete: if owner(uid);
+        allow update: if owner(uid) && request.resource.data.isRead == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+      }
+    }
+    match /deleted_accounts/{uid} {
+      allow get, delete: if owner(uid);
+      allow create, update: if owner(uid) && !existsAfter(/databases/$(database)/documents/users/$(uid));
+    }
+    match /deleted_ids/{uid} {
+      allow read: if phone() && resource.data.deleted == true;
+      allow create, update: if owner(uid) && request.resource.data == {'deleted':true} &&
+        !existsAfter(/databases/$(database)/documents/users/$(uid));
+      allow delete: if owner(uid);
+    }
+    match /discovery_profiles/{uid} {
+      function publicProfile(d) {
+        return d.keys().hasOnly(['id','name','age','gender','isOnboardingCompleted','latitude',
+          'longitude','occupation','company','education','location','bio','photos','promptQuestion',
+          'promptAnswer','passions','zodiac','height','datingIntention','drinking','smoking','pets',
+          'anthemSong','anthemArtist','isVerified','likedMe','updatedAt']) &&
+          d.id == uid && d.isOnboardingCompleted == true && adult(d) && d.isVerified == true &&
+          d.age == get(/databases/$(database)/documents/users/$(uid)).data.age &&
+          d.photos is list && d.photos.size() <= 10 &&
+          d.latitude >= -90 && d.latitude <= 90 && d.longitude >= -180 && d.longitude <= 180 &&
+          int(d.latitude * 10) == d.latitude * 10 && int(d.longitude * 10) == d.longitude * 10;
+      }
+      allow create, update: if owner(uid) && active(uid) && publicProfile(request.resource.data);
+      allow delete: if owner(uid);
+      allow get: if owner(uid) || (pair(me(),uid) && publicProfile(resource.data));
+    }
+    match /discovery_profile/{uid} { allow delete: if owner(uid); }
+    // A query cannot filter blocked profiles. List only opaque references.
+    match /discovery_index/{uid} {
+      allow list: if phone() && active(me()) && request.query.limit <= 120;
+      allow create, update: if owner(uid) && active(uid) &&
+        request.resource.data.keys().hasOnly(['updatedAt']) && request.resource.data.updatedAt is int &&
+        existsAfter(/databases/$(database)/documents/discovery_profiles/$(uid));
+      allow delete: if owner(uid);
+    }
+    match /likes/{id} {
+      allow read, delete: if owner(resource.data.fromUserId) || owner(resource.data.toUserId);
+      allow create, update: if owner(request.resource.data.fromUserId) &&
+        id == me() + '_' + request.resource.data.toUserId && pair(me(),request.resource.data.toUserId) &&
+        request.resource.data.keys().hasOnly(['fromUserId','toUserId','timestamp','isSuperLike']) &&
+        request.resource.data.isSuperLike is bool;
+    }
+    match /passes/{id} {
+      allow read, delete: if owner(resource.data.fromUserId);
+      allow create, update: if owner(request.resource.data.fromUserId) &&
+        id == me() + '_' + request.resource.data.toUserId && validId(request.resource.data.toUserId) &&
+        request.resource.data.keys().hasOnly(['fromUserId','toUserId','timestamp']);
+    }
+    match /blocks/{id} {
+      allow read: if owner(resource.data.fromUserId) || owner(resource.data.blockedUserId);
+      allow create, update: if owner(request.resource.data.fromUserId) &&
+        validId(request.resource.data.blockedUserId) && id == me() + '_' + request.resource.data.blockedUserId &&
+        request.resource.data.keys().hasOnly(['fromUserId','blockedUserId','timestamp']);
+      allow delete: if owner(resource.data.fromUserId);
+    }
+    match /reports/{id} {
+      allow create: if owner(request.resource.data.reportingUserId) && request.resource.data.id == id &&
+        request.resource.data.status == 'PENDING_REVIEW' && validId(request.resource.data.reportedUserId) &&
+        request.resource.data.keys().hasOnly(['id','reportingUserId','reportedUserId','reason','details','timestamp','status']);
+    }
+    match /matches/{id} {
+      function mutual(d,a,b) {
+        return pair(a,b) && a < b && id == a + '_' + b && d.id == id && d.users == [a,b] &&
+          d.keys().hasOnly(['id','user1Id','user2Id','users','matchedTimestamp']) &&
+          exists(/databases/$(database)/documents/likes/$(a + '_' + b)) &&
+          exists(/databases/$(database)/documents/likes/$(b + '_' + a));
+      }
+      allow read, delete: if phone() && me() in resource.data.users;
+      allow create, update: if mutual(request.resource.data,request.resource.data.user1Id,request.resource.data.user2Id);
+    }
+    match /chats/{chat} {
+      function participants() {
+        return get(/databases/$(database)/documents/matches/$(chat.replace('^conv_', ''))).data.users;
+      }
+      function connected() {
+        let ids = participants();
+        return chat == 'conv_' + ids[0] + '_' + ids[1] && pair(ids[0],ids[1]);
+      }
+      allow get, delete: if connected();
+      allow create, update: if connected() && request.resource.data.lastSenderId == me() &&
+        request.resource.data.participants == participants() && request.resource.data.conversationId == chat;
+      match /messages/{id} {
+        allow read: if connected();
+        allow create: if connected() && request.resource.data.senderId == me() &&
+          request.resource.data.recipientId in participants() && request.resource.data.recipientId != me() &&
+          request.resource.data.participants == participants() && request.resource.data.conversationId == chat &&
+          request.resource.data.id == id && request.resource.data.isRead == false &&
+          request.resource.data.text is string && request.resource.data.text.size() <= 24000 &&
+          request.resource.data.photoUri == null;
+        allow update: if connected() && resource.data.recipientId == me() && request.resource.data.isRead == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead']);
+      }
+    }
+    match /plans/{id} { allow read: if phone(); }
+  }
+}

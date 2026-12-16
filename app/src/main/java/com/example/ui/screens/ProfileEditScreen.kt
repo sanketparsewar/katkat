@@ -275,7 +275,7 @@ fun parseDobToCalendar(dobStr: String): Calendar {
       }
     }
   } catch (e: Exception) {
-    Log.w("ProfileEditScreen", "Error parsing DOB string: ${e.message}")
+    Log.w("ProfileEditScreen", "Error parsing DOB string")
   }
   return cal
 }
@@ -325,7 +325,7 @@ fun formatToDdMmYyyy(dobStr: String): String {
       }
     }
   } catch (e: Exception) {
-    Log.w("ProfileEditScreen", "Error formatting DOB: ${e.message}")
+    Log.w("ProfileEditScreen", "Error formatting DOB")
   }
   return dobStr
 }

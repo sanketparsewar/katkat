@@ -21,7 +21,7 @@ object RazorpayPaymentHelper {
     try {
       Checkout.preload(activity.applicationContext)
     } catch (t: Throwable) {
-      Log.w(TAG, "Notice preloading Razorpay: ${t.message}")
+      Log.w(TAG, "Notice preloading Razorpay")
     }
   }
 
@@ -104,11 +104,11 @@ object RazorpayPaymentHelper {
       retryObj.put("max_count", 2)
       options.put("retry", retryObj)
 
-      Log.i(TAG, "Opening Razorpay checkout for ₹$amountInRupees (${tier.title}, AutoPay=$isAutoPay), Key ID: $apiKey")
+      Log.i(TAG, "Opening Razorpay checkout for ₹")
       checkout.open(activity, options)
       return clientTxnId
     } catch (e: Exception) {
-      Log.e(TAG, "Error initiating Razorpay checkout: ${e.message}", e)
+      Log.e(TAG, "Error initiating Razorpay checkout")
       throw e
     }
   }

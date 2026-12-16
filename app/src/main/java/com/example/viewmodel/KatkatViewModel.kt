@@ -291,7 +291,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
           }
         }
       } catch (e: Exception) {
-        android.util.Log.w("KatkatViewModel", "Notice loading next page: ${e.message}")
+        android.util.Log.w("KatkatViewModel", "Notice loading next page")
       } finally {
         _isLoadingMoreProfiles.value = false
       }

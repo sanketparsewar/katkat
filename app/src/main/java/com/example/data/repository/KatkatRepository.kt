@@ -69,7 +69,7 @@ class KatkatRepository(
       try {
         PushNotificationHelper.postPushNotification(KatkatApplication.appContext, notif)
       } catch (e: Exception) {
-        Log.w("KatkatRepository", "Error posting push notification: ${e.message}")
+        Log.w("KatkatRepository", "Error posting push notification")
       }
     }
   }
@@ -119,7 +119,7 @@ class KatkatRepository(
             try {
               checkAndResetDailySwipes()
             } catch (e: Exception) {
-              Log.w("KatkatRepository", "Error in day rollover watcher: ${e.message}")
+              Log.w("KatkatRepository", "Error in day rollover watcher")
             }
             delay(30_000L) // Check every 30 seconds
           }
@@ -141,7 +141,7 @@ class KatkatRepository(
           }
         }
       } catch (e: Exception) {
-        Log.e("KatkatRepository", "Error in repository initialization: ${e.message}", e)
+        Log.e("KatkatRepository", "Error in repository initialization")
       }
     }
   }
@@ -512,7 +512,7 @@ class KatkatRepository(
           }
         }
       } catch (e: Exception) {
-        android.util.Log.w("KatkatRepository", "Notice fetching cloud community profiles: ${e.message}")
+        android.util.Log.w("KatkatRepository", "Notice fetching cloud community profiles")
       }
     }
 
@@ -686,7 +686,7 @@ class KatkatRepository(
       val tier = try {
         SubscriptionTier.valueOf(subEntity?.tierName ?: SubscriptionTier.FREE.name)
       } catch (e: Exception) {
-        Log.w("KatkatRepository", "Error parsing subscription tier: ${e.message}")
+        Log.w("KatkatRepository", "Error parsing subscription tier")
         SubscriptionTier.FREE
       }
       val isToday = subEntity?.currentMonthKey == todayKey
@@ -898,7 +898,7 @@ class KatkatRepository(
 
     // 1. Concurrency guard: Prevent duplicate simultaneous taps on the same profile
     if (!pendingSwipeIds.add(profileId)) {
-      Log.d("KatkatRepository", "Concurrent swipe ignored for profile: $profileId")
+      Log.d("KatkatRepository", "Concurrent swipe ignored for profile")
       val existingProfile = dao.getProfileById(profileId)
       return if (existingProfile != null && existingProfile.isMutualMatch) {
         SwipeResult.MutualMatch(existingProfile.toDomain())
@@ -912,7 +912,7 @@ class KatkatRepository(
 
       // 2. Idempotency check: If profile was already liked/passed/superliked, do not create duplicate records
       if (profile.isLikedByMe || profile.isPassedByMe || profile.isSuperLikedByMe) {
-        Log.d("KatkatRepository", "Idempotent swipe: Profile $profileId was already processed (liked=${profile.isLikedByMe}, passed=${profile.isPassedByMe})")
+        Log.d("KatkatRepository", "Idempotent swipe: Profile")
         return if (profile.isMutualMatch) {
           SwipeResult.MutualMatch(profile.toDomain())
         } else {
@@ -934,7 +934,7 @@ class KatkatRepository(
       val tier = try {
         SubscriptionTier.valueOf(sub?.tierName ?: SubscriptionTier.FREE.name)
       } catch (e: Exception) {
-        Log.w("KatkatRepository", "Error parsing subscription tier: ${e.message}")
+        Log.w("KatkatRepository", "Error parsing subscription tier")
         SubscriptionTier.FREE
       }
       val recordedTodaySwipes = if (isToday) dao.getMonthlySwipeCount(todayKey) else 0
@@ -1462,7 +1462,7 @@ class KatkatRepository(
         val success = try {
           firestoreManager.sendChatMessage(matchId, myMessage.toDomain().copy(isSending = false, isFailed = false), myUserId)
         } catch (e: Exception) {
-          Log.w("KatkatRepository", "Error sending cloud message: ${e.message}")
+          Log.w("KatkatRepository", "Error sending cloud message")
           false
         }
 
@@ -1629,7 +1629,7 @@ class KatkatRepository(
       try {
         firestoreManager.unmatchUser(myUserId, matchId)
       } catch (e: Exception) {
-        Log.w("KatkatRepository", "Notice unmatching in Firestore: ${e.message}")
+        Log.w("KatkatRepository", "Notice unmatching in Firestore")
       }
     }
     dao.unmatchProfile(matchId)
@@ -1688,7 +1688,7 @@ class KatkatRepository(
     dao.deleteAllNotifications(currentUserId)
     dao.deleteAllSwipeRecords()
     dao.deleteAllProfiles()
-    Log.d("KatkatRepository", "Logged out active session and cleared local user data cleanly for user: $currentUserId")
+    Log.d("KatkatRepository", "Logged out active session and cleared local user data cleanly for user")
   }
 
   /**
@@ -1708,7 +1708,7 @@ class KatkatRepository(
       ?: dao.getUserByPhone("$cleanCountryCode$cleanPhone")
 
     if (local != null && local.id == phoneAuthManager.currentUserId && local.isOnboardingCompleted && local.name.isNotBlank()) {
-      Log.d("KatkatRepository", "Existing user found in local DB: ${local.name}")
+      Log.d("KatkatRepository", "Existing user found in local DB")
       val domainUser = local.toDomain().copy(isOnboardingCompleted = true)
       dao.deleteUserProfile()
       dao.deleteAllMessages()
@@ -1722,7 +1722,7 @@ class KatkatRepository(
     if (firestoreManager.isAvailable) {
       val cloudUser = firestoreManager.fetchUserByPhone(phoneNumber, countryCode)
       if (cloudUser != null && cloudUser.id == phoneAuthManager.currentUserId && cloudUser.isOnboardingCompleted && cloudUser.name.isNotBlank()) {
-        Log.d("KatkatRepository", "Existing user found in Firestore: ${cloudUser.name}")
+        Log.d("KatkatRepository", "Existing user found in Firestore")
         val completedCloudUser = cloudUser.copy(isOnboardingCompleted = true)
         dao.deleteUserProfile()
         dao.deleteAllMessages()
@@ -1841,10 +1841,10 @@ class KatkatRepository(
           )
         }
         dao.insertProfiles(entities)
-        Log.d("KatkatRepository", "Synced ${entities.size} community registered profiles preserving liked, passed, and match states.")
+        Log.d("KatkatRepository", "Synced")
       }
     } catch (e: Exception) {
-      Log.w("KatkatRepository", "Notice syncing community users: ${e.message}")
+      Log.w("KatkatRepository", "Notice syncing community users")
     }
   }
 
@@ -1865,9 +1865,9 @@ class KatkatRepository(
           dao.markIncomingLike(senderId)
         }
       }
-      Log.d("KatkatRepository", "Refreshed ${incoming.size} incoming likes from Firestore.")
+      Log.d("KatkatRepository", "Refreshed")
     } catch (e: Exception) {
-      Log.w("KatkatRepository", "Error refreshing likes from database: ${e.message}")
+      Log.w("KatkatRepository", "Error refreshing likes from database")
     }
   }
 
@@ -1901,7 +1901,7 @@ class KatkatRepository(
       }
       Log.d("KatkatRepository", "Refreshed matches and chats from Firestore.")
     } catch (e: Exception) {
-      Log.w("KatkatRepository", "Error refreshing matches/chats from database: ${e.message}")
+      Log.w("KatkatRepository", "Error refreshing matches/chats from database")
     }
   }
 

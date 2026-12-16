@@ -53,13 +53,13 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
           alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
         }
       } catch (e: Exception) {
-        Log.w(TAG, "Failed to schedule alarm: ${e.message}")
+        Log.w(TAG, "Failed to schedule alarm")
       }
     }
   }
 
   override fun onReceive(context: Context, intent: Intent) {
-    Log.d(TAG, "KatkatNotificationReceiver onReceive: action=${intent.action}")
+    Log.d(TAG, "KatkatNotificationReceiver onReceive: action=")
 
     // Schedule the next heartbeat to keep checking periodically
     scheduleAlarmKeepAlive(context)
@@ -73,7 +73,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
         // Perform active direct check against Firestore
         performDirectSync(context)
       } catch (e: Exception) {
-        Log.w(TAG, "Error in notification receiver sync: ${e.message}")
+        Log.w(TAG, "Error in notification receiver sync")
       } finally {
         pendingResult.finish()
       }
@@ -96,7 +96,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
     val firestore = try {
       FirebaseFirestore.getInstance()
     } catch (e: Exception) {
-      Log.w("KatkatNotificationReceiver", "Error getting Firestore instance: ${e.message}")
+      Log.w("KatkatNotificationReceiver", "Error getting Firestore instance")
       null
     } ?: return
 
@@ -121,7 +121,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
             type = try {
               KatkatNotificationType.valueOf(d["type"] as? String ?: "")
             } catch (e: Exception) {
-              Log.w("KatkatNotificationReceiver", "Error parsing notification type: ${e.message}")
+              Log.w("KatkatNotificationReceiver", "Error parsing notification type")
               KatkatNotificationType.SYSTEM_NOTIFICATION
             },
             title = d["title"] as? String ?: "New Notification",
@@ -137,7 +137,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
         }
       }
     } catch (e: Exception) {
-      Log.w(TAG, "Direct notifications fetch notice: ${e.message}")
+      Log.w(TAG, "Direct notifications fetch notice")
     }
 
     // 2. Direct query check for recent incoming likes
@@ -176,7 +176,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
         }
       }
     } catch (e: Exception) {
-      Log.w(TAG, "Direct likes check notice: ${e.message}")
+      Log.w(TAG, "Direct likes check notice")
     }
   }
 }

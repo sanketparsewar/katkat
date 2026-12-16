@@ -19,6 +19,12 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import com.google.firebase.firestore.Source
 
 class FirestoreManager {
 
@@ -32,7 +38,7 @@ class FirestoreManager {
     try {
       FirebaseFirestore.getInstance()
     } catch (e: Exception) {
-      Log.w(tag, "Firestore initialization skipped/unavailable: ${e.message}")
+      Log.w(tag, "Firestore initialization skipped/unavailable")
       null
     }
   }
@@ -102,7 +108,7 @@ class FirestoreManager {
       if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
         Log.w(tag, "Firestore profile sync notice: Permission denied in Firebase console rules. Using local database.")
       } else {
-        Log.w(tag, "Firestore profile sync notice: ${e.message}")
+        Log.w(tag, "Firestore profile sync notice")
       }
       false
     }
@@ -122,7 +128,7 @@ class FirestoreManager {
       val existingDoc = try {
         db.collection("users").document(userId).get().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error fetching user document: ${e.message}")
+        Log.w("FirestoreManager", "Error fetching user document")
         null
       }
       val fetchedProfile = if (existingDoc?.exists() == true) {
@@ -181,6 +187,7 @@ class FirestoreManager {
           batch.set(db.collection("deleted_ids").document(userId), mapOf("deleted" to true))
           batch.delete(db.collection("users").document(userId))
           batch.delete(db.collection("discovery_profiles").document(userId))
+          batch.delete(db.collection("discovery_index").document(userId))
         }.await()
       }
 
@@ -191,7 +198,7 @@ class FirestoreManager {
         val likesTo = db.collection("likes").whereEqualTo("toUserId", userId).get().await()
         likesTo.documents.forEach { it.reference.delete() }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting likes: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting likes")
       }
 
       // 6. Delete passes sent by user or sent to user
@@ -201,7 +208,7 @@ class FirestoreManager {
         val passesTo = db.collection("passes").whereEqualTo("toUserId", userId).get().await()
         passesTo.documents.forEach { it.reference.delete() }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting passes: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting passes")
       }
 
       // 7. Delete mutual matches involving user
@@ -211,7 +218,7 @@ class FirestoreManager {
         val matches2 = db.collection("matches").whereEqualTo("user2Id", userId).get().await()
         matches2.documents.forEach { it.reference.delete() }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting mutual matches: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting mutual matches")
       }
 
       // Block history and safety reports are retained for server-side moderation.
@@ -226,7 +233,7 @@ class FirestoreManager {
           msgsMatch.documents.forEach { it.reference.delete() }
         }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting chat messages: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting chat messages")
       }
 
       // 11. Delete conversations involving user
@@ -240,7 +247,7 @@ class FirestoreManager {
         val conv4 = db.collection("conversations").whereEqualTo("user2Id", userId).get().await()
         conv4.documents.forEach { it.reference.delete() }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting conversations: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting conversations")
       }
 
       // 12. Delete notifications / app_notifications involving user
@@ -252,13 +259,13 @@ class FirestoreManager {
           notifsSender.documents.forEach { it.reference.delete() }
         }
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting notifications: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting notifications")
       }
 
-      Log.d(tag, "Successfully wiped active cloud data and moved profile to deleted_accounts: $userId")
+      Log.d(tag, "Successfully wiped active cloud data and moved profile to deleted_accounts")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice deleting user profile: ${e.message}")
+      Log.w(tag, "Notice deleting user profile")
       false
     }
   }
@@ -290,7 +297,7 @@ class FirestoreManager {
         countryCode = completedProfile.countryCode
       )
     } catch (e: Exception) {
-      Log.w(tag, "Notice restoring deleted account: ${e.message}")
+      Log.w(tag, "Notice restoring deleted account")
       false
     }
   }
@@ -386,7 +393,7 @@ class FirestoreManager {
         if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
           Log.w(tag, "Firestore profile listener: Firestore rules are locked or pending. Serving data from local Room database.")
         } else {
-          Log.w(tag, "Firestore profile listener notice: ${error.message}")
+          Log.w(tag, "Firestore profile listener notice")
         }
         return@addSnapshotListener
       }
@@ -398,7 +405,7 @@ class FirestoreManager {
             trySend(profile)
           }
         } catch (e: Exception) {
-          Log.w(tag, "Failed parsing user profile snapshot: ${e.message}")
+          Log.w(tag, "Failed parsing user profile snapshot")
         }
       }
     }
@@ -480,7 +487,7 @@ class FirestoreManager {
       if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
         Log.w(tag, "Firestore message send notice: Firestore rules are locked. Stored locally.")
       } else {
-        Log.w(tag, "Firestore message send notice: ${e.message}")
+        Log.w(tag, "Firestore message send notice")
       }
       false
     }
@@ -517,7 +524,7 @@ class FirestoreManager {
             matchId
           )
         } catch (e: Exception) {
-          Log.w("FirestoreManager", "Error decrypting message: ${e.message}")
+          Log.w("FirestoreManager", "Error decrypting message")
           rawText
         }
 
@@ -538,7 +545,7 @@ class FirestoreManager {
         )
       }
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching chat messages: ${e.message}")
+      Log.w(tag, "Notice fetching chat messages")
       emptyList()
     }
   }
@@ -570,7 +577,7 @@ class FirestoreManager {
         if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
           Log.w(tag, "Firestore chat listener: rules pending. Serving local.")
         } else {
-          Log.w(tag, "Firestore chat listener notice: ${error.message}")
+          Log.w(tag, "Firestore chat listener notice")
         }
         return@addSnapshotListener
       }
@@ -615,7 +622,7 @@ class FirestoreManager {
             )
             messagesMap[doc.id] = chatMessage
           } catch (e: Exception) {
-            Log.w("FirestoreManager", "Error processing chat message: ${e.message}")
+            Log.w("FirestoreManager", "Error processing chat message")
           }
         }
         emitCurrentMessages()
@@ -645,7 +652,7 @@ class FirestoreManager {
       }
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice marking messages as read in cloud: ${e.message}")
+      Log.w(tag, "Notice marking messages as read in cloud")
       false
     }
   }
@@ -672,7 +679,7 @@ class FirestoreManager {
       db.collection("chats").document(targetChatId).delete().await()
       true
     } catch (e: Exception) {
-      Log.w(tag, "Failed to clear cloud chat history: ${e.message}")
+      Log.w(tag, "Failed to clear cloud chat history")
       false
     }
   }
@@ -709,10 +716,10 @@ class FirestoreManager {
         "timestamp" to System.currentTimeMillis()
       )
       db.collection("likes").document(docId).set(data, SetOptions.merge()).await()
-      Log.d(tag, "Cloud like recorded: $fromUserId -> $toUserId (superLike=$isSuperLike)")
+      Log.d(tag, "Cloud like recorded")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice recording cloud like: ${e.message}")
+      Log.w(tag, "Notice recording cloud like")
       false
     }
   }
@@ -732,10 +739,10 @@ class FirestoreManager {
         "timestamp" to System.currentTimeMillis()
       )
       db.collection("passes").document(docId).set(data, SetOptions.merge()).await()
-      Log.d(tag, "Cloud pass recorded: $fromUserId -> $toUserId")
+      Log.d(tag, "Cloud pass recorded")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice recording cloud pass: ${e.message}")
+      Log.w(tag, "Notice recording cloud pass")
       false
     }
   }
@@ -760,7 +767,7 @@ class FirestoreManager {
         .await()
       !q.isEmpty
     } catch (e: Exception) {
-      Log.w(tag, "Notice checking mutual like: ${e.message}")
+      Log.w(tag, "Notice checking mutual like")
       false
     }
   }
@@ -783,10 +790,10 @@ class FirestoreManager {
         "matchedTimestamp" to now
       )
       db.collection("matches").document(matchDocId).set(data, SetOptions.merge()).await()
-      Log.d(tag, "Cloud mutual match registered: $matchDocId")
+      Log.d(tag, "Cloud mutual match registered")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice registering cloud mutual match: ${e.message}")
+      Log.w(tag, "Notice registering cloud mutual match")
       false
     }
   }
@@ -810,7 +817,7 @@ class FirestoreManager {
 
     val listenerRegistration = query.addSnapshotListener { snapshot, error ->
       if (error != null) {
-        Log.w(tag, "observeIncomingLikes notice: ${error.message}")
+        Log.w(tag, "observeIncomingLikes notice")
         return@addSnapshotListener
       }
       if (snapshot != null) {
@@ -824,7 +831,7 @@ class FirestoreManager {
               timestamp = (data["timestamp"] as? Number)?.toLong() ?: System.currentTimeMillis()
             )
           } catch (e: Exception) {
-            Log.w("FirestoreManager", "Error parsing incoming like: ${e.message}")
+            Log.w("FirestoreManager", "Error parsing incoming like")
             null
           }
         }
@@ -855,7 +862,7 @@ class FirestoreManager {
 
     val listenerRegistration = query.addSnapshotListener { snapshot, error ->
       if (error != null) {
-        Log.w(tag, "observeMutualMatches notice: ${error.message}")
+        Log.w(tag, "observeMutualMatches notice")
         return@addSnapshotListener
       }
       if (snapshot != null) {
@@ -868,7 +875,7 @@ class FirestoreManager {
               matchedTimestamp = (data["matchedTimestamp"] as? Number)?.toLong() ?: System.currentTimeMillis()
             )
           } catch (e: Exception) {
-            Log.w("FirestoreManager", "Error parsing mutual match: ${e.message}")
+            Log.w("FirestoreManager", "Error parsing mutual match")
             null
           }
         }
@@ -904,7 +911,7 @@ class FirestoreManager {
         )
       }
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching incoming likes: ${e.message}")
+      Log.w(tag, "Notice fetching incoming likes")
       emptyList()
     }
   }
@@ -934,7 +941,7 @@ class FirestoreManager {
         )
       }
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching mutual matches: ${e.message}")
+      Log.w(tag, "Notice fetching mutual matches")
       emptyList()
     }
   }
@@ -952,7 +959,7 @@ class FirestoreManager {
         .await()
       querySnapshot.documents.mapNotNull { it.getString("toUserId") }.toSet()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching outgoing passes: ${e.message}")
+      Log.w(tag, "Notice fetching outgoing passes")
       emptySet()
     }
   }
@@ -970,7 +977,7 @@ class FirestoreManager {
         .await()
       querySnapshot.documents.mapNotNull { it.getString("toUserId") }.toSet()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching outgoing likes: ${e.message}")
+      Log.w(tag, "Notice fetching outgoing likes")
       emptySet()
     }
   }
@@ -992,7 +999,7 @@ class FirestoreManager {
         if (u1 == myUserId) u2 else u1
       }.filter { it.isNotBlank() }.toSet()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching mutual matched IDs: ${e.message}")
+      Log.w(tag, "Notice fetching mutual matched IDs")
       emptySet()
     }
   }
@@ -1019,7 +1026,7 @@ class FirestoreManager {
       try {
         db.collection("matches").document(matchDocId).delete().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting mutual match: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting mutual match")
       }
 
       // Delete like entries between them
@@ -1027,12 +1034,12 @@ class FirestoreManager {
         db.collection("likes").document("${fromUserId}_$targetUserId").delete().await()
         db.collection("likes").document("${targetUserId}_$fromUserId").delete().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting like entries: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting like entries")
       }
 
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice blocking user: ${e.message}")
+      Log.w(tag, "Notice blocking user")
       false
     }
   }
@@ -1062,7 +1069,7 @@ class FirestoreManager {
       db.collection("reports").document(reportId).set(data, SetOptions.merge()).await()
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice reporting user in cloud: ${e.message}")
+      Log.w(tag, "Notice reporting user in cloud")
       false
     }
   }
@@ -1079,19 +1086,19 @@ class FirestoreManager {
       try {
         db.collection("matches").document(matchDocId).delete().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting match document: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting match document")
       }
       try {
         db.collection("likes").document("${userA}_$userB").delete().await()
         db.collection("likes").document("${userB}_$userA").delete().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting like entries: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting like entries")
       }
       deleteChatMessages(userB, userA)
-      Log.d(tag, "Cloud unmatch completed between $userA and $userB")
+      Log.d(tag, "Cloud unmatch completed between")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice unmatching in cloud: ${e.message}")
+      Log.w(tag, "Notice unmatching in cloud")
       false
     }
   }
@@ -1122,7 +1129,7 @@ class FirestoreManager {
 
       (blockedByMe + blockingMe).filter { it.isNotBlank() }.toSet()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching blocked users: ${e.message}")
+      Log.w(tag, "Notice fetching blocked users")
       emptySet()
     }
   }
@@ -1177,16 +1184,19 @@ class FirestoreManager {
     val db = firestore ?: return false
     if (userId != PhoneAuthManager().currentUserId) return false
     return try {
-      db.collection("discovery_profiles").document(userId).delete().await()
+      db.runBatch { batch ->
+        batch.delete(db.collection("discovery_index").document(userId))
+        batch.delete(db.collection("discovery_profiles").document(userId))
+      }.await()
       try {
         db.collection("discovery_profile").document(userId).delete().await()
       } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting from legacy discovery_profile: ${e.message}")
+        Log.w("FirestoreManager", "Error deleting from legacy discovery_profile")
       }
-      Log.d(tag, "User unpublished from discovery_profiles: $userId")
+      Log.d(tag, "User unpublished from discovery_profiles")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Notice unpublishing user from discovery: ${e.message}")
+      Log.w(tag, "Notice unpublishing user from discovery")
       false
     }
   }
@@ -1228,18 +1238,19 @@ class FirestoreManager {
         "likedMe" to false,
         "updatedAt" to System.currentTimeMillis()
       )
-      db.collection("discovery_profiles").document(profile.id)
-        .set(data)
-        .await()
+      db.runBatch { batch ->
+        batch.set(db.collection("discovery_profiles").document(profile.id), data)
+        batch.set(db.collection("discovery_index").document(profile.id), mapOf("updatedAt" to data.getValue("updatedAt")))
+      }.await()
       // Clean up legacy collection "discovery_profile" if a document was created there previously
       try {
         db.collection("discovery_profile").document(profile.id).delete().await()
       } catch (e: Exception) {
-        Log.w(tag, "Error deleting legacy discovery_profile document: ${e.message}")
+        Log.w(tag, "Error deleting legacy discovery_profile document")
       }
       true
     } catch (e: Exception) {
-      Log.w(tag, "Failed to publish user to discovery: ${e.message}")
+      Log.w(tag, "Failed to publish user to discovery")
       false
     }
   }
@@ -1250,10 +1261,10 @@ class FirestoreManager {
   suspend fun fetchAllDeletedAccountUserIds(): Set<String> {
     val db = firestore ?: return emptySet()
     return try {
-      val docs = db.collection("deleted_ids").get().await().documents
+      val docs = db.collection("deleted_ids").whereEqualTo("deleted", true).get().await().documents
       docs.map { it.id }.filter { it.isNotBlank() }.toSet()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching deleted accounts: ${e.message}")
+      Log.w(tag, "Notice fetching deleted accounts")
       emptySet()
     }
   }
@@ -1269,9 +1280,10 @@ class FirestoreManager {
       return@callbackFlow
     }
     val listener = db.collection("deleted_ids")
+      .whereEqualTo("deleted", true)
       .addSnapshotListener { snapshot, error ->
         if (error != null) {
-          Log.w(tag, "observeDeletedAccountIds notice: ${error.message}")
+          Log.w(tag, "observeDeletedAccountIds notice")
           return@addSnapshotListener
         }
         val ids = snapshot?.documents?.mapNotNull { it.id }?.filter { it.isNotBlank() }?.toSet().orEmpty()
@@ -1295,6 +1307,23 @@ class FirestoreManager {
     return r * c
   }
 
+  private suspend fun visibleProfiles(db: FirebaseFirestore, index: QuerySnapshot, uid: String) = coroutineScope {
+    // Request each profile from the server so a blocked or paused member cannot
+    // be returned from an old Firestore cache. Bound concurrent requests.
+    index.documents.filterNot { it.id == uid }.chunked(8).flatMap { page ->
+      page.map { entry ->
+        async {
+          try {
+            db.collection("discovery_profiles").document(entry.id).get(Source.SERVER).await()
+          } catch (e: FirebaseFirestoreException) {
+            if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e
+            null
+          }
+        }
+      }.awaitAll().filterNotNull()
+    }
+  }
+
   suspend fun fetchAllCommunityProfiles(
     excludeUserId: String,
     userLatitude: Double = 0.0,
@@ -1304,12 +1333,11 @@ class FirestoreManager {
     val db = firestore ?: return emptyList()
     return try {
       val deletedUserIds = fetchAllDeletedAccountUserIds()
-      val snapshot = db.collection("discovery_profiles")
-        .whereEqualTo("isOnboardingCompleted", true)
+      val snapshot = db.collection("discovery_index")
         .limit(120)
         .get()
         .await()
-      snapshot.documents.mapNotNull { doc ->
+      visibleProfiles(db, snapshot, excludeUserId).mapNotNull { doc ->
         if (doc.id == excludeUserId || deletedUserIds.contains(doc.id)) return@mapNotNull null
         val data = doc.data ?: return@mapNotNull null
         if (data["isAccountDisabled"] == true || data["isPaused"] == true || data["isProfileHidden"] == true || data["isDeleted"] == true) return@mapNotNull null
@@ -1369,7 +1397,7 @@ class FirestoreManager {
         )
       }
     } catch (e: Exception) {
-      Log.w(tag, "Failed to fetch community profiles: ${e.message}")
+      Log.w(tag, "Failed to fetch community profiles")
       emptyList()
     }
   }
@@ -1386,16 +1414,23 @@ class FirestoreManager {
       return@callbackFlow
     }
 
-    val listener = db.collection("discovery_profiles")
-      .whereEqualTo("isOnboardingCompleted", true)
+    var refresh: Job? = null
+    val listener = db.collection("discovery_index")
       .limit(60)
       .addSnapshotListener { snapshot, error ->
+        refresh?.cancel()
         if (error != null) {
-          Log.w(tag, "observeCommunityProfiles notice: ${error.message}")
+          trySend(emptyList())
           return@addSnapshotListener
         }
-        if (snapshot != null) {
-          val profiles = snapshot.documents.mapNotNull { doc ->
+        if (snapshot != null) refresh = launch {
+          val documents = try {
+            visibleProfiles(db, snapshot, excludeUserId)
+          } catch (_: FirebaseFirestoreException) {
+            trySend(emptyList())
+            return@launch
+          }
+          val profiles = documents.mapNotNull { doc ->
             if (doc.id == excludeUserId) return@mapNotNull null
             val data = doc.data ?: return@mapNotNull null
             val name = data["name"] as? String ?: return@mapNotNull null
@@ -1442,7 +1477,7 @@ class FirestoreManager {
         }
       }
 
-    awaitClose { listener.remove() }
+    awaitClose { listener.remove(); refresh?.cancel() }
   }
 
   // ==========================================
@@ -1513,10 +1548,10 @@ class FirestoreManager {
         .set(subData, SetOptions.merge())
         .await()
 
-      Log.d(tag, "Successfully synced subscription state for user $userId to cloud (${tier.title}, ${subscription.swipesUsedThisMonth} swipes used)")
+      Log.d(tag, "Successfully synced subscription state for user")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Failed to sync subscription to cloud: ${e.message}")
+      Log.w(tag, "Failed to sync subscription to cloud")
       false
     }
   }
@@ -1562,7 +1597,7 @@ class FirestoreManager {
         subscriptionExpiryDate = expiry
       )
     } catch (e: Exception) {
-      Log.w(tag, "Failed to fetch cloud subscription: ${e.message}")
+      Log.w(tag, "Failed to fetch cloud subscription")
       null
     }
   }
@@ -1581,7 +1616,7 @@ class FirestoreManager {
       .document("current")
       .addSnapshotListener { snapshot, error ->
         if (error != null) {
-          Log.w(tag, "Subscription observation error: ${error.message}")
+          Log.w(tag, "Subscription observation error")
           return@addSnapshotListener
         }
         if (snapshot != null && snapshot.exists()) {
@@ -1627,7 +1662,7 @@ class FirestoreManager {
       val parsed = parsePlansFromSnapshot(snapshot)
       if (parsed.isNotEmpty()) parsed else com.example.data.model.SubscriptionPlan.defaultPlans()
     } catch (e: Exception) {
-      Log.w(tag, "Notice fetching dynamic subscription plans from cloud: ${e.message}")
+      Log.w(tag, "Notice fetching dynamic subscription plans from cloud")
       com.example.data.model.SubscriptionPlan.defaultPlans()
     }
   }
@@ -1643,7 +1678,7 @@ class FirestoreManager {
     val listener = db.collection("plans")
       .addSnapshotListener { snapshot, error ->
         if (error != null) {
-          Log.w(tag, "Subscription plans observation error: ${error.message}")
+          Log.w(tag, "Subscription plans observation error")
           trySend(com.example.data.model.SubscriptionPlan.defaultPlans())
           return@addSnapshotListener
         }
@@ -1811,7 +1846,7 @@ class FirestoreManager {
 
       true
     } catch (e: Exception) {
-      Log.w(tag, "Failed to record payment transaction in Firestore: ${e.message}")
+      Log.w(tag, "Failed to record payment transaction in Firestore")
       false
     }
   }
@@ -1842,10 +1877,10 @@ class FirestoreManager {
         .document(notification.id)
         .set(data, SetOptions.merge())
         .await()
-      Log.d(tag, "Notification sent to $targetUserId: ${notification.title}")
+      Log.d(tag, "Notification sent to")
       true
     } catch (e: Exception) {
-      Log.w(tag, "Failed to send notification to $targetUserId: ${e.message}")
+      Log.w(tag, "Failed to send notification to")
       false
     }
   }
@@ -1868,7 +1903,7 @@ class FirestoreManager {
       .limit(50)
       .addSnapshotListener { snapshot, error ->
         if (error != null) {
-          Log.w(tag, "Notification observation notice: ${error.message}")
+          Log.w(tag, "Notification observation notice")
           return@addSnapshotListener
         }
         if (snapshot != null) {
@@ -1919,7 +1954,7 @@ class FirestoreManager {
         .update("isRead", true)
         .await()
     } catch (e: Exception) {
-      Log.w(tag, "Notice marking notification read in cloud: ${e.message}")
+      Log.w(tag, "Notice marking notification read in cloud")
     }
   }
 
@@ -1940,7 +1975,7 @@ class FirestoreManager {
         doc.reference.update("isRead", true).await()
       }
     } catch (e: Exception) {
-      Log.w(tag, "Notice marking all notifications read in cloud: ${e.message}")
+      Log.w(tag, "Notice marking all notifications read in cloud")
     }
   }
 
@@ -1958,7 +1993,7 @@ class FirestoreManager {
         .delete()
         .await()
     } catch (e: Exception) {
-      Log.w(tag, "Notice deleting notification in cloud: ${e.message}")
+      Log.w(tag, "Notice deleting notification in cloud")
     }
   }
 
@@ -1978,7 +2013,7 @@ class FirestoreManager {
         doc.reference.delete().await()
       }
     } catch (e: Exception) {
-      Log.w(tag, "Notice clearing all notifications in cloud: ${e.message}")
+      Log.w(tag, "Notice clearing all notifications in cloud")
     }
   }
 }
