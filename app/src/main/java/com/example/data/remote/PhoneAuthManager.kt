@@ -11,8 +11,10 @@ import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import java.util.concurrent.TimeUnit
 
+internal fun smsCodeLength(msg91: Boolean = BuildConfig.USE_MSG91): Int = if (msg91) 4 else 6
+
 internal fun validSmsCode(code: String, msg91: Boolean = BuildConfig.USE_MSG91): Boolean =
-  code.length in (if (msg91) 4..6 else 6..6) && code.all { it in '0'..'9' }
+  code.length == smsCodeLength(msg91) && code.all { it in '0'..'9' }
 
 class PhoneAuthManager {
   private val auth get() = runCatching { FirebaseAuth.getInstance() }.getOrNull()

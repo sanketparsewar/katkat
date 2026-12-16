@@ -63,7 +63,7 @@ class KatkatApplication : Application(), ImageLoaderFactory {
       }
       if (BuildConfig.USE_MSG91) {
         com.google.firebase.appcheck.FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-          com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance()
+          katkatAppCheckProvider()
         )
       }
     } catch (t: Throwable) {

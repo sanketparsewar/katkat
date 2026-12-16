@@ -1525,10 +1525,7 @@ private fun PhoneEntryStep(
 }
 
 // =========================================================================
-// 3rd PAGE: OTP Verification Component (6 Digits for Firebase Auth)
-// =========================================================================
-// =========================================================================
-// 3rd PAGE: OTP Verification Component (6 Digits for Firebase Auth)
+// SMS verification
 // =========================================================================
 @Composable
 private fun OtpVerificationStep(
@@ -1634,7 +1631,7 @@ private fun OtpVerificationStep(
       Spacer(modifier = Modifier.height(28.dp))
 
       Text(
-        text = "Enter the code from your SMS, then tap Verify. If it doesn’t arrive, check your number or request another SMS.",
+        text = "Enter the ${com.example.data.remote.smsCodeLength()}-digit code from your SMS. If it doesn’t arrive, check your number or request another SMS.",
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1642,7 +1639,6 @@ private fun OtpVerificationStep(
 
       Spacer(modifier = Modifier.height(16.dp))
 
-      // Premium 6-Digit OTP Input Field (Supports paste, autofill, split styling & cursor animation)
       KatkatOtpInputField(
         otpCode = otpCode,
         onOtpCodeChange = onOtpCodeChange,
@@ -1765,7 +1761,7 @@ private fun KatkatOtpInputField(
   otpCode: String,
   onOtpCodeChange: (String) -> Unit,
   isError: Boolean = false,
-  length: Int = 6,
+  length: Int = com.example.data.remote.smsCodeLength(),
   onOtpComplete: (String) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
@@ -1792,7 +1788,7 @@ private fun KatkatOtpInputField(
     BasicTextField(
       value = otpCode,
       onValueChange = { input ->
-        val digitsOnly = input.filter { it.isDigit() }.take(length)
+        val digitsOnly = input.filter { it in '0'..'9' }.take(length)
         onOtpCodeChange(digitsOnly)
         if (digitsOnly.length == length && digitsOnly != otpCode) {
           onOtpComplete(digitsOnly)
@@ -1806,90 +1802,94 @@ private fun KatkatOtpInputField(
         .focusRequester(focusRequester)
         .onFocusChanged { isFocused = it.isFocused }
         .testTag("otp_hidden_input"),
-      decorationBox = {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-              interactionSource = remember { MutableInteractionSource() },
-              indication = null
-            ) {
-              focusRequester.requestFocus()
-              keyboardController?.show()
-            },
-          horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          for (index in 0 until length) {
-            if (index == 3) {
-              Box(
-                modifier = Modifier
-                  .size(6.dp)
-                  .background(
-                    color = if (isError) MaterialTheme.colorScheme.error else CoralPrimary.copy(alpha = 0.6f),
-                    shape = CircleShape
-                  )
-              )
-            }
-
-            val char = otpCode.getOrNull(index)?.toString() ?: ""
-            val isBoxFocused = isFocused && (index == otpCode.length || (index == length - 1 && otpCode.length == length))
-            val isFilled = char.isNotEmpty()
-
-            val boxBorderColor = when {
-              isError -> MaterialTheme.colorScheme.error
-              isBoxFocused -> CoralPrimary
-              isFilled -> CoralPrimary.copy(alpha = 0.7f)
-              else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-            }
-
-            val boxBgColor = when {
-              isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.12f)
-              isBoxFocused -> CoralPrimary.copy(alpha = 0.08f)
-              isFilled -> MaterialTheme.colorScheme.surface
-              else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            }
-
-            val strokeWidth = if (isBoxFocused || isError) 2.dp else 1.2.dp
-
-            Surface(
-              shape = RoundedCornerShape(16.dp),
-              color = boxBgColor,
-              border = BorderStroke(strokeWidth, boxBorderColor),
-              modifier = Modifier
-                .weight(1f)
-                .height(56.dp)
-                .clickable(
-                  interactionSource = remember { MutableInteractionSource() },
-                  indication = null
-                ) {
-                  focusRequester.requestFocus()
-                  keyboardController?.show()
-                }
-                .testTag("otp_digit_box_$index")
-            ) {
-              Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize()
+      decorationBox = { innerTextField ->
+        Box {
+          // Keep the editable field attached for keyboard input and paste.
+          Box(Modifier.matchParentSize().alpha(0f)) { innerTextField() }
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
               ) {
-                if (char.isNotEmpty()) {
-                  Text(
-                    text = char,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                      fontWeight = FontWeight.ExtraBold,
-                      fontSize = 24.sp,
-                      textAlign = TextAlign.Center
-                    ),
-                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground
-                  )
-                } else if (isBoxFocused && index == otpCode.length) {
-                  Box(
-                    modifier = Modifier
-                      .width(2.5.dp)
-                      .height(24.dp)
-                      .alpha(cursorAlpha)
-                      .background(CoralPrimary, shape = RoundedCornerShape(1.dp))
-                  )
+                focusRequester.requestFocus()
+                keyboardController?.show()
+              },
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            for (index in 0 until length) {
+              if (length == 6 && index == 3) {
+                Box(
+                  modifier = Modifier
+                    .size(6.dp)
+                    .background(
+                      color = if (isError) MaterialTheme.colorScheme.error else CoralPrimary.copy(alpha = 0.6f),
+                      shape = CircleShape
+                    )
+                )
+              }
+
+              val char = otpCode.getOrNull(index)?.toString() ?: ""
+              val isBoxFocused = isFocused && (index == otpCode.length || (index == length - 1 && otpCode.length == length))
+              val isFilled = char.isNotEmpty()
+
+              val boxBorderColor = when {
+                isError -> MaterialTheme.colorScheme.error
+                isBoxFocused -> CoralPrimary
+                isFilled -> CoralPrimary.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+              }
+
+              val boxBgColor = when {
+                isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.12f)
+                isBoxFocused -> CoralPrimary.copy(alpha = 0.08f)
+                isFilled -> MaterialTheme.colorScheme.surface
+                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+              }
+
+              val strokeWidth = if (isBoxFocused || isError) 2.dp else 1.2.dp
+
+              Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = boxBgColor,
+                border = BorderStroke(strokeWidth, boxBorderColor),
+                modifier = Modifier
+                  .weight(1f)
+                  .height(56.dp)
+                  .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                  ) {
+                    focusRequester.requestFocus()
+                    keyboardController?.show()
+                  }
+                  .testTag("otp_digit_box_$index")
+              ) {
+                Box(
+                  contentAlignment = Alignment.Center,
+                  modifier = Modifier.fillMaxSize()
+                ) {
+                  if (char.isNotEmpty()) {
+                    Text(
+                      text = char,
+                      style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 24.sp,
+                        textAlign = TextAlign.Center
+                      ),
+                      color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onBackground
+                    )
+                  } else if (isBoxFocused && index == otpCode.length) {
+                    Box(
+                      modifier = Modifier
+                        .width(2.5.dp)
+                        .height(24.dp)
+                        .alpha(cursorAlpha)
+                        .background(CoralPrimary, shape = RoundedCornerShape(1.dp))
+                    )
+                  }
                 }
               }
             }

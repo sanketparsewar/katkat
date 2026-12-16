@@ -6,9 +6,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SmsCodeTest {
-  @Test fun msg91AcceptsCompleteNumericInput() {
-    for (code in listOf("0001", "01234", "012345")) assertTrue(validSmsCode(code, true))
-    for (code in listOf("", "123", "1234567", "12a4", " 1234")) assertFalse(validSmsCode(code, true))
+  @Test fun msg91RequiresExactlyFourDigitsIncludingLeadingZeros() {
+    assertTrue(validSmsCode("0001", true))
+    for (code in listOf("", "123", "01234", "012345", "1234567", "12a4", " 1234")) assertFalse(validSmsCode(code, true))
   }
 
   @Test fun firebaseStillRequiresSixDigits() {

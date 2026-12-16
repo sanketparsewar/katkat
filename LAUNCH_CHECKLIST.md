@@ -5,10 +5,14 @@
 ## SMS follow-up on 16 December 2026
 
 - [x] Closed the emulator. Replaced delivery claims with SMS request status, added Firebase’s resend token and limited input to India.
-- [x] Switched the default Android build to [MSG91 via Firebase Functions](SMS_SETUP.md). All 11 backend tests passed with simulated responses. No live SMS requests were made.
-- [x] Built the debug APK and scanned its uncompressed contents for the configured MSG91 values and signing secret. No matches found. All 16 Android unit tests passed. No device tests were run after closing the emulator.
+- [x] Switched Android sign-in to [MSG91 via Firebase Functions](SMS_SETUP.md). All 11 backend tests passed. Three direct MSG91 tests across two consenting numbers verified the OTP and phone match without creating Firebase users.
+- [x] Built and launched the debug APK on an authorized physical phone. All 16 Android unit tests passed. Release Kotlin compiled with Play Integrity. The debug provider is limited to debug builds.
+- [x] Configured three Secret Manager secrets and deployed requestKatkatSms and verifyKatkatSms to mobile-app-be8a4 in asia-south1. Both returned HTTP 401 UNAUTHENTICATED for empty requests without App Check.
+- [x] Installed the four-digit MSG91 field on the test phone. The first verification attempt returned HTTP 503. Configured a dedicated login signer and granted the function runtime signBlob on that account alone. After redeployment the app's SMS request and verification each returned HTTP 200. Revoked the temporary App Check registration and confirmed its removal.
+- [x] After the successful verification, confirmed the physical test phone displayed Katkat's main navigation with Discover, Likes, Chats and Profile.
+- [ ] Repeat login and verify the correct returning profile using a Play-recognized build. Review the existing Editor role on the default compute service account and migrate functions to a least-privilege runtime.
 - [ ] Diagnose the reported missing Firebase SMS on a consenting handset. Check whether the number is configured as a Firebase fictional test number.
-- [ ] Rotate credentials, confirm MSG91 widget settings, configure server secrets, database controls and App Check. Deploy both callable functions to staging. Verify real delivery and returning-user UID continuity before production rollout.
+- [ ] Rotate credentials shared in chat and redeploy the functions. Verify database controls, account continuity and a complete release-device login. Configure an Artifact Registry cleanup policy for asia-south1 after reviewing retention needs.
 
 ## Verified on 15 December 2026
 

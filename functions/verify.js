@@ -56,11 +56,13 @@ async function phoneAccount(auth, phone) {
   }
 }
 
-async function handle(action, data, { limit, post, auth, key, now = Date.now }) {
+async function handle(action, data, { limit, post, auth, key, now = Date.now, onStage = () => {} }) {
   const { phone, id, code } = data || {};
   if (typeof phone !== "string" || !/^\+91\d{10}$/.test(phone)) throw invalid();
   if (action === "send") {
+    onStage("limit");
     await limit(action, phone);
+    onStage("sendOtp");
     const requestId = await post("sendOtp", { identifier: phone.slice(1) });
     if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(requestId)) throw unavailable();
     const expiry = now() + 600000;
@@ -73,16 +75,21 @@ async function handle(action, data, { limit, post, auth, key, now = Date.now }) 
   const [, reqId, expiry, mac] = match;
   if (!timingSafeEqual(Buffer.from(mac), Buffer.from(sign(key, phone, reqId, expiry)))) throw invalid();
 
+  onStage("limit");
   await limit(action, phone, reqId);
+  onStage("verifyOtp");
   const token = await post("verifyOtp", { reqId, otp: code });
   if (typeof token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw invalid();
+  onStage("verifyAccessToken");
   const verified = await post("verifyAccessToken", { token });
   if (verified !== phone.slice(1) && verified !== phone) throw invalid();
 
+  onStage("account");
   const user = await phoneAccount(auth, phone);
   if (user.disabled || user.phoneNumber !== phone || user.multiFactor?.enrolledFactors?.length) {
     throw new HttpsError("permission-denied", "Cannot sign in with this method.");
   }
+  onStage("sign");
   return { token: await auth.createCustomToken(user.uid) };
 }
 
