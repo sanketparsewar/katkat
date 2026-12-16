@@ -59,7 +59,10 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
   }
 
   override fun onReceive(context: Context, intent: Intent) {
-    Log.d(TAG, "KatkatNotificationReceiver onReceive: action=")
+    when (intent.action) {
+      Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, ACTION_SYNC_TICK -> Unit
+      else -> return
+    }
 
     // Schedule the next heartbeat to keep checking periodically
     scheduleAlarmKeepAlive(context)
@@ -143,7 +146,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
     // 2. Direct query check for recent incoming likes
     try {
       val likesSnapshot = firestore.collection("likes")
-        .whereEqualTo("likedUserId", currentUserId)
+        .whereEqualTo("toUserId", currentUserId)
         .limit(20)
         .get()
         .await()
@@ -152,13 +155,13 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
         val senderId = doc.getString("fromUserId") ?: continue
         if (senderId.isBlank() || senderId == currentUserId) continue
 
-        val profileEntity = dao.getProfileById(senderId)
-        val wasAlreadyLiked = profileEntity?.likedMe == true
+        val profileEntity = dao.getProfileById(senderId) ?: continue
+        if (profileEntity.isAccountDisabled || profileEntity.isMutualMatch) continue
+        val wasAlreadyLiked = profileEntity.likedMe
         if (!wasAlreadyLiked) {
           dao.markIncomingLike(senderId)
-          val senderName = profileEntity?.name ?: doc.getString("senderName") ?: "Someone"
-          val avatar = profileEntity?.photosJoined?.split("|||")?.firstOrNull()
-            ?: doc.getString("senderAvatarUrl")
+          val senderName = profileEntity.name
+          val avatar = profileEntity.photosJoined.split("|||").firstOrNull()
 
           val likeNotif = KatkatNotification(
             id = "like_$senderId",

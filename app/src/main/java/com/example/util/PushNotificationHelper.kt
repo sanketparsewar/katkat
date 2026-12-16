@@ -52,6 +52,7 @@ object PushNotificationHelper {
   }
 
   fun postPushNotification(context: Context, notification: KatkatNotification) {
+    if (notification.userId != com.example.data.remote.PhoneAuthManager().currentUserId) return
     if (!hasNotificationPermission(context)) {
       return
     }
@@ -115,9 +116,9 @@ object PushNotificationHelper {
 
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(iconRes)
-      .setContentTitle(notification.title)
-      .setContentText(notification.message)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(notification.message))
+      .setContentTitle("Katkat")
+      .setContentText("Open Katkat to see your updates.")
+      .setVisibility(NotificationCompat.VISIBILITY_SECRET)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setCategory(notificationCategory)
       .setAutoCancel(true)
