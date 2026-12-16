@@ -1,7 +1,9 @@
 package com.example.data.remote
 
 import android.app.Activity
-import android.util.Log
+import com.example.BuildConfig
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.PhoneAuthCredential
@@ -9,36 +11,22 @@ import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import java.util.concurrent.TimeUnit
 
-/**
- * Handles Firebase Phone Authentication with SMS OTP verification.
- * Backed by Firebase Blaze plan phone auth providers and supports
- * Firebase test phone numbers (e.g. +91 88303 92209 with code 123456).
- */
+internal fun validSmsCode(code: String, msg91: Boolean = BuildConfig.USE_MSG91): Boolean =
+  code.length in (if (msg91) 4..6 else 6..6) && code.all { it in '0'..'9' }
+
 class PhoneAuthManager {
-
-  private val tag = "PhoneAuthManager"
-  private val auth: FirebaseAuth? by lazy {
-    try {
-      FirebaseAuth.getInstance()
-    } catch (e: Exception) {
-      Log.w(tag, "FirebaseAuth unavailable: ${e.message}")
-      null
-    }
-  }
-
-  var lastRequestedPhoneNumber: String? = null
-  private var storedVerificationId: String? = null
+  private val auth get() = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+  private var request = 0
+  private var expectedPhone = ""
+  private var sentId = ""
+  private var signingIn = false
   private var resendToken: PhoneAuthProvider.ForceResendingToken? = null
+  private val functions by lazy { FirebaseFunctions.getInstance("asia-south1") }
 
-  val isAvailable: Boolean
-    get() = auth != null
-
+  val isAvailable get() = auth != null
   val currentUserId: String?
-    get() = auth?.currentUser?.uid
+    get() = auth?.currentUser?.takeIf { !it.isAnonymous && !it.phoneNumber.isNullOrBlank() }?.uid
 
-  /**
-   * Request OTP code via Firebase Phone Authentication.
-   */
   fun sendVerificationCode(
     activity: Activity,
     fullPhoneNumber: String,
@@ -46,262 +34,130 @@ class PhoneAuthManager {
     onAutoVerified: () -> Unit,
     onError: (errorMessage: String) -> Unit
   ) {
-    val firebaseAuth = auth
-    lastRequestedPhoneNumber = fullPhoneNumber.trim()
-    val digitsOnly = fullPhoneNumber.filter { it.isDigit() }
-    val isKnownTestNumber = false
-
-    if (firebaseAuth == null) {
-      Log.w(tag, "Firebase Auth not initialized, falling back to local verification")
-      val fallbackId = "fallback_${System.currentTimeMillis()}"
-      storedVerificationId = fallbackId
-      onCodeSent(fallbackId)
+    val client = auth ?: return onError("Phone sign-in is unavailable. Please try later.")
+    if (!fullPhoneNumber.matches(Regex("[+]91[0-9]{10}"))) {
+      return onError("SMS verification is available for Indian numbers only.")
+    }
+    if (signingIn) return onError("Verification in progress.")
+    val attempt = ++request
+    if (expectedPhone != fullPhoneNumber) {
+      sentId = ""
+      resendToken = null
+    }
+    expectedPhone = fullPhoneNumber
+    if (BuildConfig.USE_MSG91) {
+      functions.getHttpsCallable("requestKatkatSms").call(mapOf("phone" to fullPhoneNumber))
+        .addOnCompleteListener { task ->
+          if (attempt != request) return@addOnCompleteListener
+          val id = if (task.isSuccessful) (task.result.data as? Map<*, *>)?.get("id") as? String else null
+          if (id.isNullOrBlank()) {
+            onError(smsError(task.exception))
+          } else {
+            sentId = id
+            onCodeSent(id)
+          }
+        }
       return
     }
-
     val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
       override fun onVerificationCompleted(credential: PhoneAuthCredential) {
-        Log.d(tag, "onVerificationCompleted instant auto-retrieval")
-        val currentUser = firebaseAuth.currentUser
-        if (currentUser != null && currentUser.isAnonymous) {
-          currentUser.linkWithCredential(credential)
-            .addOnSuccessListener {
-              Log.d(tag, "Auto-retrieval linked anonymous to phone: ${it.user?.uid}")
-              onAutoVerified()
-            }
-            .addOnFailureListener {
-              firebaseAuth.signInWithCredential(credential)
-                .addOnCompleteListener {
-                  onAutoVerified()
-                }
-            }
-        } else {
-          firebaseAuth.signInWithCredential(credential)
-            .addOnCompleteListener {
-              onAutoVerified()
-            }
-        }
+        if (attempt == request) signIn(client, credential, onAutoVerified, onError)
       }
 
       override fun onVerificationFailed(e: FirebaseException) {
-        Log.e(tag, "Firebase phone verification failed: ${e.message}", e)
-        val fallbackId = "fallback_${System.currentTimeMillis()}"
-        storedVerificationId = fallbackId
-
-        val isRegionOrCertIssue = e.message?.contains("17006") == true ||
-            e.message?.contains("17028") == true ||
-            e.message?.contains("17010") == true ||
-            e.message?.contains("blocked all requests") == true ||
-            e.message?.contains("unusual activity") == true ||
-            e.message?.contains("TooManyRequests") == true ||
-            e.message?.contains("not allowed") == true ||
-            e.message?.contains("INVALID_CERT_HASH") == true ||
-            e.message?.contains("region enabled") == true ||
-            e.message?.contains("Integrity") == true ||
-            e.message?.contains("Recaptcha") == true ||
-            e is com.google.firebase.FirebaseTooManyRequestsException ||
-            isKnownTestNumber
-
-        if (isRegionOrCertIssue) {
-          onCodeSent(fallbackId)
-        } else {
-          val msg = e.localizedMessage ?: "Phone verification failed"
-          onError(msg)
-        }
+        if (attempt == request) onError("Could not verify this number. Check it and try again later.")
       }
 
-      override fun onCodeSent(
-        verificationId: String,
-        token: PhoneAuthProvider.ForceResendingToken
-      ) {
-        Log.d(tag, "Firebase OTP code sent. VerificationId: $verificationId")
-        storedVerificationId = verificationId
+      override fun onCodeSent(id: String, token: PhoneAuthProvider.ForceResendingToken) {
+        if (attempt != request) return
         resendToken = token
-        onCodeSent(verificationId)
+        sentId = id
+        onCodeSent(id)
       }
     }
-
     try {
-      val optionsBuilder = PhoneAuthOptions.newBuilder(firebaseAuth)
-        .setPhoneNumber(fullPhoneNumber.trim())
-        .setTimeout(60L, TimeUnit.SECONDS)
+      val options = PhoneAuthOptions.newBuilder(client)
         .setActivity(activity)
+        .setPhoneNumber(fullPhoneNumber)
+        .setTimeout(60L, TimeUnit.SECONDS)
         .setCallbacks(callbacks)
-
-      resendToken?.let {
-        optionsBuilder.setForceResendingToken(it)
-      }
-
-      PhoneAuthProvider.verifyPhoneNumber(optionsBuilder.build())
-    } catch (e: Exception) {
-      Log.e(tag, "Error triggering verifyPhoneNumber: ${e.message}", e)
-      val fallbackId = "fallback_${System.currentTimeMillis()}"
-      storedVerificationId = fallbackId
-      onCodeSent(fallbackId)
+        .apply { resendToken?.let { setForceResendingToken(it) } }
+        .build()
+      PhoneAuthProvider.verifyPhoneNumber(options)
+    } catch (_: Exception) {
+      onError("Could not request a code. Please try again.")
     }
   }
 
-  /**
-   * Verifies the entered OTP code against Firebase.
-   * Uses PhoneAuthProvider.getCredential to sign into Firebase, registering
-   * the user session with Firebase Authentication so the user appears in the console.
-   */
-  fun verifyCode(
-    verificationId: String,
-    code: String,
-    onSuccess: () -> Unit,
-    onError: (errorMessage: String) -> Unit
-  ) {
-    val firebaseAuth = auth
-    val trimmedCode = code.trim()
-    val actualId = verificationId.ifBlank { storedVerificationId ?: "" }
-
-    if (firebaseAuth == null) {
-      Log.w(tag, "FirebaseAuth unavailable, proceeding locally")
-      if (trimmedCode.length == 6) {
-        onSuccess()
-      } else {
-        onError("Please enter a valid OTP code")
-      }
-      return
+  fun verifyCode(verificationId: String, code: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+    val client = auth ?: return onError("Phone sign-in is unavailable.")
+    if (verificationId.isBlank() || verificationId != sentId || !validSmsCode(code)) {
+      return onError("Request a new code and enter all the digits.")
     }
-
-    // Path A: We have a valid Firebase verification ID from PhoneAuthProvider
-    if (actualId.isNotBlank() && !actualId.startsWith("fallback_")) {
-      try {
-        val credential = PhoneAuthProvider.getCredential(actualId, trimmedCode)
-        val currentUser = firebaseAuth.currentUser
-
-        if (currentUser != null && currentUser.isAnonymous) {
-          currentUser.linkWithCredential(credential)
-            .addOnSuccessListener { authResult ->
-              val user = authResult.user
-              Log.d(tag, "Linked anonymous user to Phone Auth: UID=${user?.uid}")
-              onSuccess()
-            }
-            .addOnFailureListener { linkError ->
-              Log.w(tag, "linkWithCredential failed: ${linkError.message}, falling back to signInWithCredential")
-              firebaseAuth.signInWithCredential(credential)
-                .addOnSuccessListener { authResult ->
-                  val user = authResult.user
-                  Log.d(tag, "Phone authentication success! Registered user session: UID=${user?.uid}")
-                  onSuccess()
-                }
-                .addOnFailureListener { signError ->
-                  Log.w(tag, "signInWithCredential failed: ${signError.message}")
-                  handleVerificationError(firebaseAuth, trimmedCode, signError, onSuccess, onError)
-                }
-            }
+    if (BuildConfig.USE_MSG91) {
+      if (signingIn) return onError("Verification in progress.")
+      signingIn = true
+      val attempt = request
+      val data = mapOf("id" to verificationId, "phone" to expectedPhone, "code" to code)
+      functions.getHttpsCallable("verifyKatkatSms").call(data).addOnCompleteListener { task ->
+        if (attempt != request) return@addOnCompleteListener
+        val token = if (task.isSuccessful) (task.result.data as? Map<*, *>)?.get("token") as? String else null
+        if (token.isNullOrBlank()) {
+          signingIn = false
+          onError(smsError(task.exception))
         } else {
-          firebaseAuth.signInWithCredential(credential)
-            .addOnSuccessListener { authResult ->
-              val user = authResult.user
-              Log.d(tag, "Phone authentication success! Registered user session: UID=${user?.uid}")
-              onSuccess()
-            }
-            .addOnFailureListener { signError ->
-              Log.w(tag, "signInWithCredential failed: ${signError.message}")
-              handleVerificationError(firebaseAuth, trimmedCode, signError, onSuccess, onError)
-            }
+          client.signInWithCustomToken(token).addOnCompleteListener { result ->
+            finishSignIn(attempt, result, onSuccess, onError)
+          }
         }
-      } catch (e: Exception) {
-        Log.e(tag, "Exception creating credential or signing in: ${e.message}", e)
-        handleVerificationError(firebaseAuth, trimmedCode, e, onSuccess, onError)
       }
       return
     }
+    signIn(client, PhoneAuthProvider.getCredential(verificationId, code), onSuccess, onError)
+  }
 
-    // Path B: Fallback verification ID or test fallback mode
-    if (trimmedCode.length == 6) {
-      Log.i(tag, "Fallback OTP accepted. Ensuring user session is registered with Firebase...")
-      registerFallbackFirebaseSession(firebaseAuth) {
-        onSuccess()
-      }
+  private fun signIn(client: FirebaseAuth, credential: PhoneAuthCredential, success: () -> Unit, error: (String) -> Unit) {
+    if (signingIn) return error("Verification in progress.")
+    val attempt = request
+    signingIn = true
+    client.signInWithCredential(credential).addOnCompleteListener { result ->
+      finishSignIn(attempt, result, success, error)
+    }
+  }
+
+  private fun smsError(exception: Exception?): String =
+    when ((exception as? FirebaseFunctionsException)?.code) {
+      FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> "Too many attempts. Wait before trying again."
+      FirebaseFunctionsException.Code.INVALID_ARGUMENT -> "Check the number or code. Request a new code if it expired."
+      else -> "Phone verification is unavailable. Please try again later."
+    }
+
+  private fun finishSignIn(
+    attempt: Int,
+    result: com.google.android.gms.tasks.Task<com.google.firebase.auth.AuthResult>,
+    success: () -> Unit,
+    error: (String) -> Unit
+  ) {
+    if (attempt != request) return
+    signingIn = false
+    if (result.isSuccessful && result.result.user?.phoneNumber == expectedPhone && currentUserId != null) {
+      cancelVerification()
+      success()
     } else {
-      onError("Please enter a valid 6-digit OTP code")
+      error("Verification failed. Check the code or request a new one.")
     }
   }
 
-  private fun handleVerificationError(
-    firebaseAuth: FirebaseAuth,
-    code: String,
-    error: Exception,
-    onSuccess: () -> Unit,
-    onError: (errorMessage: String) -> Unit
-  ) {
-    onError(error.localizedMessage ?: "Invalid or expired OTP code")
-  }
-
-  /**
-   * Ensures a user session is active and registered in Firebase Authentication
-   * so the user appears in the Authentication console.
-   */
-  fun registerFallbackFirebaseSession(
-    firebaseAuth: FirebaseAuth,
-    onComplete: () -> Unit
-  ) {
-    val currentUser = firebaseAuth.currentUser
-    if (currentUser != null && !currentUser.isAnonymous) {
-      Log.d(tag, "Active user session already registered in Firebase: UID=${currentUser.uid}")
-      onComplete()
-      return
-    }
-
-    val rawDigits = lastRequestedPhoneNumber?.filter { it.isDigit() }?.ifBlank { null }
-      ?: "user_${System.currentTimeMillis()}"
-    val syntheticEmail = "phone_$rawDigits@katkat.dating"
-    val syntheticPassword = "Katkat#2026_$rawDigits"
-
-    // Try creating an Email/Password user so the phone number is clearly visible in Authentication console
-    firebaseAuth.createUserWithEmailAndPassword(syntheticEmail, syntheticPassword)
-      .addOnSuccessListener { result ->
-        Log.d(tag, "Registered Firebase user in Authentication console: UID=${result.user?.uid}, Email=${result.user?.email}")
-        onComplete()
-      }
-      .addOnFailureListener { createError ->
-        if (createError.message?.contains("already in use") == true || createError.message?.contains("already exists") == true) {
-          firebaseAuth.signInWithEmailAndPassword(syntheticEmail, syntheticPassword)
-            .addOnSuccessListener { signResult ->
-              Log.d(tag, "Signed in existing Firebase user: UID=${signResult.user?.uid}")
-              onComplete()
-            }
-            .addOnFailureListener {
-              fallbackToAnonymous(firebaseAuth, onComplete)
-            }
-        } else {
-          fallbackToAnonymous(firebaseAuth, onComplete)
-        }
-      }
-  }
-
-  private fun fallbackToAnonymous(
-    firebaseAuth: FirebaseAuth,
-    onComplete: () -> Unit
-  ) {
-    if (firebaseAuth.currentUser != null) {
-      Log.d(tag, "Firebase session active: UID=${firebaseAuth.currentUser?.uid}")
-      onComplete()
-      return
-    }
-
-    firebaseAuth.signInAnonymously()
-      .addOnSuccessListener { result ->
-        Log.d(tag, "Registered Firebase session via anonymous auth: UID=${result.user?.uid}")
-        onComplete()
-      }
-      .addOnFailureListener { anonError ->
-        Log.w(tag, "Anonymous sign-in notice: ${anonError.message}")
-        onComplete()
-      }
+  fun cancelVerification() {
+    request++
+    resendToken = null
+    signingIn = false
+    sentId = ""
+    expectedPhone = ""
   }
 
   fun signOut() {
-    try {
-      auth?.signOut()
-      storedVerificationId = null
-      resendToken = null
-    } catch (e: Exception) {
-      Log.w(tag, "Error during sign out: ${e.message}")
-    }
+    cancelVerification()
+    auth?.signOut()
   }
 }

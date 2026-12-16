@@ -90,10 +90,6 @@ class KatkatRepository(
   init {
     appScope.launch {
       try {
-        if (firestoreManager.isAvailable) {
-          firestoreManager.purgeLegacyDiscoveryProfileCollection()
-        }
-
         // Initialize default subscription if missing or reset daily swipe count if date rolled over
         val todayKey = getTodayDateKey()
         val existingSub = dao.getSubscriptionFlow().firstOrNull()
@@ -135,7 +131,7 @@ class KatkatRepository(
         // Start listening to user profile changes to attach real-time likes & match listeners
         var lastSyncedUserId: String? = null
         dao.getUserProfileFlow().collect { userEntity ->
-          if (userEntity != null && userEntity.isOnboardingCompleted && userEntity.id.isNotBlank() && firestoreManager.isAvailable) {
+          if (userEntity != null && userEntity.isOnboardingCompleted && userEntity.id == phoneAuthManager.currentUserId && firestoreManager.isAvailable) {
             val currentId = userEntity.id
             if (lastSyncedUserId != currentId || realTimeSyncJob == null || !realTimeSyncJob!!.isActive) {
               lastSyncedUserId = currentId
@@ -656,7 +652,8 @@ class KatkatRepository(
 
   // User Profile
   val userProfile: Flow<UserProfile> = dao.getUserProfileFlow().map { entity ->
-    entity?.toDomain() ?: UserProfile(isOnboardingCompleted = false)
+    entity?.takeIf { it.id == phoneAuthManager.currentUserId }?.toDomain()
+      ?: UserProfile(isOnboardingCompleted = false)
   }
 
   fun getTodayDateKey(): String {
@@ -1490,7 +1487,7 @@ class KatkatRepository(
         }
       }
     } else {
-      dao.insertMessage(myMessage.copy(isSending = false, isFailed = false))
+      dao.insertMessage(myMessage.copy(isSending = false, isFailed = true))
     }
   }
 
@@ -1538,19 +1535,13 @@ class KatkatRepository(
         }
       }
     } else {
-      dao.insertMessage(updatedMessage.copy(isSending = false, isFailed = false))
+      dao.insertMessage(updatedMessage.copy(isSending = false, isFailed = true))
     }
   }
 
-  suspend fun reportProfile(matchId: String, reason: String, details: String = "") {
-    val myUserId = getEffectiveCurrentUserId()
-    if (firestoreManager.isAvailable && myUserId.isNotBlank()) {
-      try {
-        firestoreManager.reportUser(myUserId, matchId, reason, details)
-      } catch (e: Exception) {
-        Log.w("KatkatRepository", "Notice reporting profile: ${e.message}")
-      }
-    }
+  suspend fun reportProfile(matchId: String, reason: String, details: String = ""): Boolean {
+    val uid = phoneAuthManager.currentUserId ?: return false
+    return firestoreManager.reportUser(uid, matchId, reason, details)
   }
 
   suspend fun markMessagesRead(matchId: String) {
@@ -1645,20 +1636,14 @@ class KatkatRepository(
     deleteMessagesForMatch(matchId)
   }
 
-  suspend fun blockProfile(matchId: String) {
-    val myUserId = getEffectiveCurrentUserId()
-    if (firestoreManager.isAvailable && myUserId.isNotBlank()) {
-      try {
-        firestoreManager.blockUser(myUserId, matchId)
-        firestoreManager.deleteChatMessages(matchId, myUserId)
-      } catch (e: Exception) {
-        Log.w("KatkatRepository", "Notice blocking user in Firestore: ${e.message}")
-      }
-    }
+  suspend fun blockProfile(matchId: String): Boolean {
+    val uid = phoneAuthManager.currentUserId ?: return false
+    if (!firestoreManager.blockUser(uid, matchId)) return false
     dao.unmatchProfile(matchId)
     dao.deleteProfileById(matchId)
-    deleteMessagesForMatch(matchId)
+    dao.deleteMessagesForMatch(matchId)
     _realtimeBlockedEvent.emit(matchId)
+    return true
   }
 
   fun getProfileFlow(profileId: String): Flow<DatingProfile?> {
@@ -1666,48 +1651,13 @@ class KatkatRepository(
   }
 
   // Profile update with real-time Firestore sync and community discovery publishing
-  suspend fun saveUserProfile(profile: UserProfile) {
-    val cleanPhone = profile.phoneNumber.filter { it.isDigit() }
-    val authUid = phoneAuthManager.currentUserId
-    val uniqueId = if (profile.id.isNotBlank() && profile.id != "my_profile") {
-      profile.id
-    } else if (!authUid.isNullOrBlank()) {
-      authUid
-    } else if (cleanPhone.isNotBlank()) {
-      "user_$cleanPhone"
-    } else {
-      "user_${System.currentTimeMillis()}"
-    }
-
-    // Convert any remaining local device photo URIs to Cloud Storage download URLs so they load across all devices
-    val hasLocalUris = profile.photos.any { !it.startsWith("http://") && !it.startsWith("https://") }
-    val cloudPhotos = if (hasLocalUris) {
-      val context = try { com.example.KatkatApplication.appContext } catch (e: Exception) {
-        Log.w("KatkatRepository", "Could not get application context: ${e.message}")
-        null
-      }
-      if (context != null) {
-        profile.photos.map { photoUri ->
-          if (photoUri.startsWith("http://") || photoUri.startsWith("https://")) {
-            photoUri
-          } else {
-            try {
-              val uploaded = firebaseStorageManager.uploadProfileImage(context, uniqueId, android.net.Uri.parse(photoUri))
-              if (uploaded.isNotBlank()) uploaded else photoUri
-            } catch (e: Exception) {
-              Log.w("KatkatRepository", "Could not upload local photo to Cloud Storage: ${e.message}")
-              photoUri
-            }
-          }
-        }.filter { it.isNotBlank() }
-      } else {
-        profile.photos.filter { it.startsWith("http://") || it.startsWith("https://") }
-      }
-    } else {
-      profile.photos
-    }
-
-    val fixedProfile = profile.copy(id = uniqueId, photos = cloudPhotos)
+  suspend fun saveUserProfile(profile: UserProfile): Boolean {
+    val uniqueId = phoneAuthManager.currentUserId ?: return false
+    if (profile.id != uniqueId || profile.age !in 18..80 || profile.name.isBlank()) return false
+    if (profile.photos.any { !it.startsWith("https://") }) return false
+    if (!firestoreManager.syncUserProfile(profile)) return false
+    if (!firestoreManager.publishUserToDiscovery(profile)) return false
+    if (phoneAuthManager.currentUserId != uniqueId) return false
 
     val currentLocal = dao.getUserProfileFlow().firstOrNull()
     if (currentLocal != null && currentLocal.id.isNotBlank() && currentLocal.id != uniqueId && currentLocal.id != "my_profile") {
@@ -1716,25 +1666,9 @@ class KatkatRepository(
       dao.deleteAllSwipeRecords()
       dao.deleteAllProfiles()
     }
-
-    // 1. Save directly to Cloud Firestore backend as the authoritative source of truth
-    if (firestoreManager.isAvailable) {
-      try {
-        firestoreManager.syncUserProfile(fixedProfile)
-        if (fixedProfile.isAccountDisabled) {
-          firestoreManager.unpublishUserFromDiscovery(fixedProfile.id)
-        } else if (fixedProfile.isOnboardingCompleted && fixedProfile.name.isNotBlank()) {
-          firestoreManager.publishUserToDiscovery(fixedProfile)
-          syncCommunityRegisteredUsers(fixedProfile.id)
-        }
-      } catch (e: Exception) {
-        Log.w("KatkatRepository", "Firestore profile sync notice: ${e.message}")
-      }
-    }
-
-    // 2. Update local database cache to reflect backend data
-    dao.saveUserProfile(fixedProfile.toEntity())
+    dao.saveUserProfile(profile.toEntity())
     dao.deleteOtherUserProfiles(uniqueId)
+    return true
   }
 
   suspend fun logoutActiveSession() {
@@ -1749,6 +1683,7 @@ class KatkatRepository(
     // so no previous user's chat, match, or subscription data remains on the device.
     dao.deleteUserProfile()
     dao.deleteSubscription()
+    dao.clearPaymentHistory()
     dao.deleteAllMessages()
     dao.deleteAllNotifications(currentUserId)
     dao.deleteAllSwipeRecords()
@@ -1772,7 +1707,7 @@ class KatkatRepository(
       ?: dao.getUserByPhone(fullWithSpace)
       ?: dao.getUserByPhone("$cleanCountryCode$cleanPhone")
 
-    if (local != null && local.isOnboardingCompleted && local.name.isNotBlank()) {
+    if (local != null && local.id == phoneAuthManager.currentUserId && local.isOnboardingCompleted && local.name.isNotBlank()) {
       Log.d("KatkatRepository", "Existing user found in local DB: ${local.name}")
       val domainUser = local.toDomain().copy(isOnboardingCompleted = true)
       dao.deleteUserProfile()
@@ -1786,7 +1721,7 @@ class KatkatRepository(
 
     if (firestoreManager.isAvailable) {
       val cloudUser = firestoreManager.fetchUserByPhone(phoneNumber, countryCode)
-      if (cloudUser != null && cloudUser.isOnboardingCompleted && cloudUser.name.isNotBlank()) {
+      if (cloudUser != null && cloudUser.id == phoneAuthManager.currentUserId && cloudUser.isOnboardingCompleted && cloudUser.name.isNotBlank()) {
         Log.d("KatkatRepository", "Existing user found in Firestore: ${cloudUser.name}")
         val completedCloudUser = cloudUser.copy(isOnboardingCompleted = true)
         dao.deleteUserProfile()
@@ -1814,9 +1749,7 @@ class KatkatRepository(
    */
   suspend fun restoreDeletedAccount(profile: UserProfile): Boolean {
     val completed = profile.copy(isOnboardingCompleted = true, isAccountDisabled = false)
-    if (firestoreManager.isAvailable) {
-      firestoreManager.restoreDeletedAccount(completed)
-    }
+    if (!firestoreManager.restoreDeletedAccount(completed)) return false
     dao.deleteUserProfile()
     dao.deleteAllMessages()
     dao.deleteAllSwipeRecords()
@@ -1983,116 +1916,16 @@ class KatkatRepository(
     return r * c
   }
 
-  // Account creation / lookup based on mobile number
-  suspend fun getOrInitUserByPhone(phoneNumber: String, countryCode: String): UserProfile {
-    val cleanPhone = phoneNumber.filter { it.isDigit() }
-    val existingLocal = dao.getUserByPhone(phoneNumber) ?: dao.getUserByPhone(cleanPhone)
-    if (existingLocal != null) {
-      return existingLocal.toDomain()
-    }
-
-    if (firestoreManager.isAvailable) {
-      val existingCloud = firestoreManager.fetchUserByPhone(phoneNumber, countryCode)
-      if (existingCloud != null) {
-        dao.saveUserProfile(existingCloud.toEntity())
-        return existingCloud
-      }
-    }
-
-    // Initialize new account based on mobile number
-    val authUid = phoneAuthManager.currentUserId
-    val newId = if (!authUid.isNullOrBlank()) {
-      authUid
-    } else {
-      "user_${cleanPhone.ifBlank { System.currentTimeMillis().toString() }}"
-    }
-    val newProfile = UserProfile(
-      id = newId,
-      phoneNumber = phoneNumber,
-      countryCode = countryCode,
-      isPhoneVerified = true,
-      isOnboardingCompleted = false
-    )
-    dao.saveUserProfile(newProfile.toEntity())
-    if (firestoreManager.isAvailable) {
-      appScope.launch {
-        firestoreManager.syncUserProfile(newProfile)
-      }
-    }
-    return newProfile
-  }
-
-  suspend fun disableAccount(disabled: Boolean) {
-    val current = dao.getUserProfileFlow().firstOrNull()?.toDomain()
-    if (current != null) {
-      val updated = current.copy(isAccountDisabled = disabled)
-      dao.saveUserProfile(updated.toEntity())
-      if (firestoreManager.isAvailable) {
-        try {
-          firestoreManager.syncUserProfile(updated)
-          if (disabled) {
-            firestoreManager.unpublishUserFromDiscovery(updated.id)
-          } else if (updated.isOnboardingCompleted && updated.name.isNotBlank()) {
-            firestoreManager.publishUserToDiscovery(updated)
-            syncCommunityRegisteredUsers(updated.id)
-          }
-        } catch (e: Exception) {
-          Log.w("KatkatRepository", "Notice updating pause status in Firestore: ${e.message}")
-        }
-      }
-    }
-    dao.setAccountDisabled(disabled)
+  suspend fun disableAccount(disabled: Boolean): Boolean {
+    val current = dao.getUserProfileFlow().firstOrNull()?.toDomain() ?: return false
+    return saveUserProfile(current.copy(isAccountDisabled = disabled))
   }
 
   suspend fun deleteAccount(): Boolean {
     val current = dao.getUserProfileFlow().firstOrNull()?.toDomain()
     val effectiveUserId = getEffectiveCurrentUserId()
-    if (firestoreManager.isAvailable) {
-      try {
-        firestoreManager.deleteUserProfile(effectiveUserId, current)
-      } catch (e: Exception) {
-        Log.w("KatkatRepository", "Notice deleting user in Firestore: ${e.message}")
-      }
-    }
-    phoneAuthManager.signOut()
-    dao.deleteUserProfile()
-    dao.deleteAllMessages()
-    dao.deleteAllSwipeRecords()
-    dao.deleteAllProfiles()
-    // Re-create initial fresh un-onboarded entry
-    val freshInitial = UserProfileEntity(
-      id = "my_profile",
-      name = "",
-      age = 0,
-      gender = "",
-      pronouns = "",
-      bio = "",
-      occupation = "",
-      education = "",
-      hometown = "",
-      height = "",
-      zodiac = "",
-      datingIntention = "",
-      drinking = "",
-      smoking = "",
-      pets = "",
-      passionsJoined = "",
-      photosJoined = "",
-      promptQuestion = "My simple pleasures in life...",
-      promptAnswer = "",
-      isOnboardingCompleted = false,
-      phoneNumber = "",
-      countryCode = "+91",
-      email = "",
-      dob = "",
-      currentLocationCity = "",
-      currentLocationCountry = "",
-      latitude = 0.0,
-      longitude = 0.0,
-      isPhoneVerified = false,
-      isAccountDisabled = false
-    )
-    dao.saveUserProfile(freshInitial)
+    if (!firestoreManager.deleteUserProfile(effectiveUserId, current)) return false
+    logoutActiveSession()
     return true
   }
 
@@ -2105,15 +1938,7 @@ class KatkatRepository(
   }
 
   suspend fun getEffectiveCurrentUserId(): String {
-    val authUid = phoneAuthManager.currentUserId
-    if (!authUid.isNullOrBlank()) return authUid
-    val localUser = dao.getUserProfileFlow().firstOrNull()
-    if (localUser != null && localUser.id.isNotBlank() && localUser.id != "my_profile") {
-      return localUser.id
-    }
-    val cleanPhone = localUser?.phoneNumber?.filter { it.isDigit() }.orEmpty()
-    if (cleanPhone.isNotBlank()) return "user_$cleanPhone"
-    return localUser?.id ?: "my_profile"
+    return phoneAuthManager.currentUserId.orEmpty()
   }
 
   // --- Notification Operations ---

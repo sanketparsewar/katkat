@@ -96,10 +96,14 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `verify razorpay api key is loaded properly`() {
-    val key = com.example.util.RazorpayPaymentHelper.getApiKey()
-    assertTrue(key.isNotBlank())
-    assertTrue(key.startsWith("rzp_"))
+  fun `an unrequested code cannot create a session`() {
+    var accepted = false
+    var rejected = false
+    com.example.data.remote.PhoneAuthManager().verifyCode(
+      "unissued", "123456", { accepted = true }, { rejected = true }
+    )
+    assertFalse(accepted)
+    assertTrue(rejected)
   }
 
   @Test

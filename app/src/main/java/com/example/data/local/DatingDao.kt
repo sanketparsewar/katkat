@@ -204,6 +204,9 @@ interface DatingDao {
   @Query("DELETE FROM app_notifications WHERE userId = :userId OR userId = ''")
   suspend fun deleteAllNotifications(userId: String)
 
+  @Query("DELETE FROM payment_transactions")
+  suspend fun clearPaymentHistory()
+
   // Payment Transactions
   @Query("SELECT * FROM payment_transactions ORDER BY timestamp DESC")
   fun getAllPaymentTransactionsFlow(): Flow<List<PaymentTransactionEntity>>

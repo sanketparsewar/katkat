@@ -3119,7 +3119,7 @@ fun ProfileEditScreen(
               color = MaterialTheme.colorScheme.error
             )
             Text(
-              text = "Permanently remove your profile and all associated data",
+              text = "Close your account and hide your profile",
               fontSize = 11.5.sp,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3183,7 +3183,7 @@ fun ProfileEditScreen(
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
           Text(
-            text = "Deleting your account is permanent. All your matches, chats, likes, and profile data will be permanently wiped from the database and you will no longer appear in Discover or Matches.",
+            text = "Your profile will be archived for recovery. Matches and conversations may be lost. This does not erase all your data.",
             fontSize = 13.5.sp,
             color = MaterialTheme.colorScheme.onSurface
           )

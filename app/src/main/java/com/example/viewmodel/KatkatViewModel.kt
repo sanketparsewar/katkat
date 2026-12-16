@@ -307,7 +307,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
           _uiEvents.emit(UiEvent.VibrateFeedback("match"))
         }
         is SwipeResult.LimitReached -> {
-          _showPaywall.value = true
+          openPaywall()
           _uiEvents.emit(UiEvent.ShowToast("Daily swipe limit reached (${result.tier.dailySwipes} swipes/day). Upgrade to continue!"))
         }
         is SwipeResult.Success -> {
@@ -348,7 +348,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
       val currentSub = subscriptionState.value
       // Free tier doesn't have unlimited rewind, show paywall or allow with notice
       if (currentSub.currentTier == SubscriptionTier.FREE) {
-        _showPaywall.value = true
+        openPaywall()
         _uiEvents.emit(UiEvent.ShowToast("Unlimited Rewind is a Katkat Plus & VIP feature!"))
         return@launch
       }
@@ -367,7 +367,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       val currentSub = subscriptionState.value
       if (currentSub.currentTier == SubscriptionTier.FREE) {
-        _showPaywall.value = true
+        openPaywall()
         _uiEvents.emit(UiEvent.ShowToast("Profile Boost is a Katkat VIP feature! ⚡"))
       } else {
         _uiEvents.emit(UiEvent.VibrateFeedback("boost"))
@@ -390,7 +390,9 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
   val lastCompletedTransaction: StateFlow<PaymentTransaction?> = _lastCompletedTransaction.asStateFlow()
 
   fun openPaywall() {
-    _showPaywall.value = true
+    viewModelScope.launch {
+      _uiEvents.emit(UiEvent.ShowToast("Paid plans are currently unavailable. You can keep using the free plan."))
+    }
   }
 
   fun dismissPaywall() {
@@ -402,13 +404,8 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun selectTier(tier: SubscriptionTier, isAnnual: Boolean) {
-    viewModelScope.launch {
-      repository.upgradeSubscription(tier, isAnnual)
-      _showPaywall.value = false
-      val planBilling = if (isAnnual) "Yearly" else "Monthly"
-      _uiEvents.emit(UiEvent.ShowToast("✨ Upgraded to ${tier.title} ($planBilling)! Swipe limit: ${tier.dailySwipes}/day."))
-      _uiEvents.emit(UiEvent.VibrateFeedback("upgrade"))
-    }
+    dismissPaywall()
+    openPaywall()
   }
 
   fun onRazorpayPaymentSuccess(
@@ -418,27 +415,8 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
     razorpayOrderId: String? = null,
     amountInRupees: Int? = null
   ) {
-    viewModelScope.launch {
-      _isProcessingPayment.value = true
-      try {
-        val transaction = repository.recordRazorpayPaymentSuccess(
-          tier = tier,
-          isAnnual = isAnnual,
-          razorpayPaymentId = razorpayPaymentId,
-          razorpayOrderId = razorpayOrderId,
-          amountInRupeesOverride = amountInRupees
-        )
-        _lastCompletedTransaction.value = transaction
-        _showPaywall.value = false
-        _uiEvents.emit(UiEvent.ShowToast("Payment Successful! ${tier.title} is now active."))
-        _uiEvents.emit(UiEvent.VibrateFeedback("match"))
-        _uiEvents.emit(UiEvent.NavigateToProfile)
-      } catch (e: Exception) {
-        _uiEvents.emit(UiEvent.ShowToast("Payment failed. Please try again."))
-      } finally {
-        _isProcessingPayment.value = false
-      }
-    }
+    // Only a server-verified entitlement may activate a paid plan.
+    openPaywall()
   }
 
   fun onRazorpayPaymentError(
@@ -550,20 +528,11 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
 
   fun reportUser(matchId: String, reason: String, details: String = "", blockAfterReport: Boolean = false) {
     viewModelScope.launch {
-      repository.reportProfile(matchId, reason, details)
-      if (blockAfterReport) {
-        repository.blockProfile(matchId)
-        if (_selectedChatMatchId.value == matchId) {
-          closeChat()
-        }
-        if (_inspectedProfileId.value == matchId) {
-          inspectProfile(null)
-        }
-        _uiEvents.emit(UiEvent.ShowToast("Report submitted & user blocked."))
-      } else {
-        _uiEvents.emit(UiEvent.ShowToast("Report submitted. Thank you for keeping our community safe."))
-      }
-      _uiEvents.emit(UiEvent.VibrateFeedback("save"))
+      if (blockAfterReport) blockUser(matchId)
+      val submitted = repository.reportProfile(matchId, reason, details)
+      val message = if (submitted) "Report submitted for review." else "Report not submitted. Please try again."
+      _uiEvents.emit(UiEvent.ShowToast(message))
+      if (submitted) _uiEvents.emit(UiEvent.VibrateFeedback("save"))
     }
   }
 
@@ -583,7 +552,10 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
 
   fun blockUser(matchId: String) {
     viewModelScope.launch {
-      repository.blockProfile(matchId)
+      if (!repository.blockProfile(matchId)) {
+        _uiEvents.emit(UiEvent.ShowToast("Could not block this profile. Please try again."))
+        return@launch
+      }
       if (_selectedChatMatchId.value == matchId) {
         closeChat()
       }
@@ -603,9 +575,15 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  private suspend fun saveProfile(profile: UserProfile): Boolean {
+    val saved = repository.saveUserProfile(profile)
+    if (!saved) _uiEvents.emit(UiEvent.ShowToast("Could not sync your profile. Check your connection and try again."))
+    return saved
+  }
+
   fun autoSaveProfile(profile: UserProfile) {
     viewModelScope.launch {
-      repository.saveUserProfile(profile)
+      if (!saveProfile(profile)) return@launch
       _uiEvents.emit(UiEvent.ShowToast("Profile updated"))
       _uiEvents.emit(UiEvent.VibrateFeedback("save"))
     }
@@ -613,7 +591,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
 
   fun updateProfile(profile: UserProfile, showToast: Boolean = true) {
     viewModelScope.launch {
-      repository.saveUserProfile(profile)
+      if (!saveProfile(profile)) return@launch
       if (showToast) {
         _uiEvents.emit(UiEvent.ShowToast("Profile updated"))
         _uiEvents.emit(UiEvent.VibrateFeedback("save"))
@@ -621,18 +599,12 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun initUserByPhone(phone: String, countryCode: String) {
-    viewModelScope.launch {
-      val user = repository.getOrInitUserByPhone(phone, countryCode)
-      if (user.isOnboardingCompleted) {
-        _uiEvents.emit(UiEvent.ShowToast("Welcome back, ${user.name.ifBlank { "User" }}! ✨"))
-      }
-    }
-  }
-
   fun disableAccount(disabled: Boolean) {
     viewModelScope.launch {
-      repository.disableAccount(disabled)
+      if (!repository.disableAccount(disabled)) {
+        _uiEvents.emit(UiEvent.ShowToast("Could not update visibility. Please retry."))
+        return@launch
+      }
       val msg = if (disabled) "Account disabled. Profile hidden from Discover." else "Account activated! Profile is now visible."
       _uiEvents.emit(UiEvent.ShowToast(msg))
     }
@@ -640,8 +612,9 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
 
   fun deleteAccount() {
     viewModelScope.launch {
-      repository.deleteAccount()
-      _uiEvents.emit(UiEvent.ShowToast("Account permanently deleted."))
+      val message = if (repository.deleteAccount()) "Account closed. You can restore your profile by signing in again."
+        else "Could not close your account. Please try again."
+      _uiEvents.emit(UiEvent.ShowToast(message))
     }
   }
 
@@ -678,7 +651,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
   fun showGreetingAndEnter(profile: UserProfile) {
     viewModelScope.launch {
       val activeProfile = profile.copy(isOnboardingCompleted = true)
-      repository.saveUserProfile(activeProfile)
+      if (!saveProfile(activeProfile)) return@launch
       _showGreetingSplash.value = false
       _uiEvents.emit(UiEvent.ShowToast("Welcome back, ${activeProfile.name}! ✨"))
       _uiEvents.emit(UiEvent.VibrateFeedback("match"))
@@ -695,7 +668,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
   fun completeOnboarding(profile: UserProfile) {
     viewModelScope.launch {
       val completed = profile.copy(isOnboardingCompleted = true)
-      repository.saveUserProfile(completed)
+      if (!saveProfile(completed)) return@launch
       _showGreetingSplash.value = true
       _uiEvents.emit(UiEvent.ShowToast("Welcome to Katkat, ${completed.name}! Your profile is active ✨"))
       _uiEvents.emit(UiEvent.VibrateFeedback("match"))
@@ -749,7 +722,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
             if (size < 6) add(storedUrl) else set(5, storedUrl)
           }
           val updated = current.copy(photos = newPhotos)
-          repository.saveUserProfile(updated)
+          if (!saveProfile(updated)) return@launch
           _uiEvents.emit(UiEvent.ShowToast("Photo saved"))
           onComplete?.invoke(storedUrl)
         } else {
@@ -775,7 +748,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
             if (size < 6) add(storedUrl) else set(5, storedUrl)
           }
           val updated = current.copy(photos = newPhotos)
-          repository.saveUserProfile(updated)
+          if (!saveProfile(updated)) return@launch
           _uiEvents.emit(UiEvent.ShowToast("Photo saved"))
           onComplete?.invoke(storedUrl)
         } else {
@@ -804,7 +777,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
             newPhotos.add(storedUrl)
           }
           val updated = current.copy(photos = newPhotos)
-          repository.saveUserProfile(updated)
+          if (!saveProfile(updated)) return@launch
           _uiEvents.emit(UiEvent.ShowToast("Photo saved"))
           onComplete?.invoke(storedUrl)
         } else {
@@ -833,7 +806,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
             newPhotos.add(storedUrl)
           }
           val updated = current.copy(photos = newPhotos)
-          repository.saveUserProfile(updated)
+          if (!saveProfile(updated)) return@launch
           _uiEvents.emit(UiEvent.ShowToast("Photo saved"))
           onComplete?.invoke(storedUrl)
         } else {
@@ -963,7 +936,7 @@ class KatkatViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       _profileErrorMessage.value = null
       try {
-        repository.saveUserProfile(userProfile.value)
+        if (!saveProfile(userProfile.value)) _profileErrorMessage.value = "Unable to sync profile."
       } catch (e: Exception) {
         _profileErrorMessage.value = "Unable to sync profile."
       }

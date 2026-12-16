@@ -1035,7 +1035,7 @@ private fun SettingsPage(
                 color = MaterialTheme.colorScheme.error
               )
               Text(
-                text = "Permanently remove your account and data",
+                text = "Close your account and remove it from discovery",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -1045,7 +1045,7 @@ private fun SettingsPage(
           Spacer(modifier = Modifier.height(10.dp))
 
           Text(
-            text = "Deleting your account will permanently wipe your profile photos, messages, swipes, and account from the database. This action cannot be undone.",
+            text = "Your profile is archived for recovery. Signing in with the same number lets you restore it.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -1228,13 +1228,13 @@ private fun SettingsPage(
         deleteConfirmationText = ""
       },
       icon = { Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-      title = { Text("Permanently Delete Account?", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) },
+      title = { Text("Close account?", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) },
       text = {
         Column(
           modifier = Modifier.fillMaxWidth(),
           verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-          Text("Are you sure you want to delete your Katkat account? All your matches, chat conversations, and profile details will be permanently removed from the database.")
+          Text("Your profile will be archived for recovery. Matches and conversations may be lost. This does not erase all your data.")
           Text("To confirm deletion, please type \"delete\" below:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
           OutlinedTextField(
             value = deleteConfirmationText,

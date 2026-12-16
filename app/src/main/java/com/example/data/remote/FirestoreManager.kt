@@ -9,7 +9,6 @@ import com.example.data.model.KatkatNotificationType
 import com.example.data.model.SubscriptionState
 import com.example.data.model.SubscriptionTier
 import com.example.data.model.UserProfile
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
@@ -25,23 +24,13 @@ class FirestoreManager {
 
   private val tag = "FirestoreManager"
 
-  val firestore: FirebaseFirestore? by lazy {
+  private val session = PhoneAuthManager()
+  private val firestore: FirebaseFirestore?
+    get() = if (session.currentUserId == null) null else client
+
+  private val client: FirebaseFirestore? by lazy {
     try {
-      val db = FirebaseFirestore.getInstance()
-      // Attempt anonymous auth in background to establish credentials
-      try {
-        val auth = FirebaseAuth.getInstance()
-        if (auth.currentUser == null) {
-          auth.signInAnonymously().addOnSuccessListener {
-            Log.d(tag, "Firebase anonymous sign-in success: ${it.user?.uid}")
-          }.addOnFailureListener {
-            Log.w(tag, "Firebase anonymous sign-in notice: ${it.message}")
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "FirebaseAuth init skipped: ${e.message}")
-      }
-      db
+      FirebaseFirestore.getInstance()
     } catch (e: Exception) {
       Log.w(tag, "Firestore initialization skipped/unavailable: ${e.message}")
       null
@@ -57,6 +46,7 @@ class FirestoreManager {
 
   suspend fun syncUserProfile(profile: UserProfile): Boolean {
     val db = firestore ?: return false
+    if (profile.id != PhoneAuthManager().currentUserId) return false
     return try {
       val cloudPhotos = profile.photos.filter { it.isNotBlank() }
       val data = mapOf(
@@ -126,7 +116,7 @@ class FirestoreManager {
    */
   suspend fun deleteUserProfile(userId: String, profile: UserProfile? = null): Boolean {
     val db = firestore ?: return false
-    if (userId.isBlank()) return false
+    if (userId != PhoneAuthManager().currentUserId) return false
     return try {
       // Fetch user profile from "users" if not passed in
       val existingDoc = try {
@@ -147,7 +137,7 @@ class FirestoreManager {
       val fullWithPlus = if (rawPhone.startsWith("+")) rawPhone else "+$cleanCountryCode$cleanDigits"
 
       // 1. Move that profile to "deleted_accounts" collection with all its profile data
-      try {
+      run {
         val deletedRecord = mutableMapOf<String, Any?>(
           "id" to userId,
           "userId" to userId,
@@ -186,48 +176,12 @@ class FirestoreManager {
           deletedRecord["isOnboardingCompleted"] = targetProfile.isOnboardingCompleted
         }
 
-        db.collection("deleted_accounts").document(userId).set(deletedRecord, SetOptions.merge()).await()
-        if (cleanDigits.isNotBlank() && cleanDigits != userId) {
-          db.collection("deleted_accounts").document("deleted_$cleanDigits").set(deletedRecord, SetOptions.merge()).await()
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Notice archiving profile to deleted_accounts: ${e.message}")
-      }
-
-      // 2. Delete user document from "users"
-      try {
-        db.collection("users").document(userId).delete().await()
-        if (cleanDigits.isNotBlank()) {
-          db.collection("users").document("user_$cleanDigits").delete().await()
-        }
-      } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting user document: ${e.message}")
-      }
-
-      // 3. Delete discovery profile from canonical "discovery_profiles" (and purge from legacy "discovery_profile" if present)
-      try {
-        db.collection("discovery_profiles").document(userId).delete().await()
-        try { db.collection("discovery_profile").document(userId).delete().await() } catch (e: Exception) {
-          Log.w("FirestoreManager", "Error deleting from legacy discovery_profile: ${e.message}")
-        }
-        if (cleanDigits.isNotBlank()) {
-          db.collection("discovery_profiles").document("user_$cleanDigits").delete().await()
-          try { db.collection("discovery_profile").document("user_$cleanDigits").delete().await() } catch (e: Exception) {
-            Log.w("FirestoreManager", "Error deleting from legacy discovery_profile: ${e.message}")
-          }
-        }
-      } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting discovery profile: ${e.message}")
-      }
-
-      // 4. Delete from "dating_pool" if any
-      try {
-        db.collection("dating_pool").document(userId).delete().await()
-        if (cleanDigits.isNotBlank()) {
-          db.collection("dating_pool").document("user_$cleanDigits").delete().await()
-        }
-      } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting from dating_pool: ${e.message}")
+        db.runBatch { batch ->
+          batch.set(db.collection("deleted_accounts").document(userId), deletedRecord)
+          batch.set(db.collection("deleted_ids").document(userId), mapOf("deleted" to true))
+          batch.delete(db.collection("users").document(userId))
+          batch.delete(db.collection("discovery_profiles").document(userId))
+        }.await()
       }
 
       // 5. Delete likes sent by user or sent to user
@@ -260,26 +214,7 @@ class FirestoreManager {
         Log.w("FirestoreManager", "Error deleting mutual matches: ${e.message}")
       }
 
-      // 8. Delete blocks involving user
-      try {
-        val blocks1 = db.collection("blocks").whereEqualTo("fromUserId", userId).get().await()
-        blocks1.documents.forEach { it.reference.delete() }
-        val blocks2 = db.collection("blocks").whereEqualTo("blockedUserId", userId).get().await()
-        blocks2.documents.forEach { it.reference.delete() }
-      } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting blocks: ${e.message}")
-      }
-
-      // 9. Delete reports involving user
-      try {
-        val rep1 = db.collection("reports").whereEqualTo("reporterUserId", userId).get().await()
-        rep1.documents.forEach { it.reference.delete() }
-        val rep2 = db.collection("reports").whereEqualTo("reportedUserId", userId).get().await()
-        rep2.documents.forEach { it.reference.delete() }
-      } catch (e: Exception) {
-        Log.w("FirestoreManager", "Error deleting reports: ${e.message}")
-      }
-
+      // Block history and safety reports are retained for server-side moderation.
       // 10. Delete chat_messages and messages involving user
       try {
         for (coll in listOf("chat_messages", "messages")) {
@@ -332,96 +267,7 @@ class FirestoreManager {
    * Checks if a previously deleted profile exists in deleted_accounts for the given phone number.
    */
   suspend fun fetchDeletedAccountByPhone(phoneNumber: String, countryCode: String = "+91"): UserProfile? {
-    val db = firestore ?: return null
-    val cleanDigits = phoneNumber.filter { it.isDigit() }
-    val cleanCountryCode = countryCode.filter { it.isDigit() }
-    val fullWithPlus = if (phoneNumber.startsWith("+")) phoneNumber else "+$cleanCountryCode$cleanDigits"
-    val fullWithSpace = "$countryCode $phoneNumber"
-
-    // 1. Direct document lookups in "deleted_accounts"
-    val docIdsToTry = listOf(
-      "user_$cleanDigits",
-      "deleted_$cleanDigits",
-      "user_$cleanCountryCode$cleanDigits",
-      "deleted_$cleanCountryCode$cleanDigits",
-      "user_${phoneNumber.trim()}",
-      "user_$fullWithPlus"
-    ).distinct()
-
-    for (docId in docIdsToTry) {
-      try {
-        val doc = db.collection("deleted_accounts").document(docId).get().await()
-        if (doc.exists()) {
-          val data = doc.data
-          if (data != null) {
-            val user = parseUserProfileData(doc.id, data, countryCode)
-            if (user.name.isNotBlank()) {
-              Log.d(tag, "Found deleted account by docId '$docId': ${user.name}")
-              return user.copy(isOnboardingCompleted = true)
-            }
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Notice checking deleted account by docId '$docId': ${e.message}")
-      }
-    }
-
-    // 2. Query candidates by phoneNumber, cleanPhone, fullPhoneNumber in deleted_accounts
-    val candidates = listOf(
-      phoneNumber.trim(),
-      cleanDigits,
-      fullWithPlus,
-      fullWithSpace,
-      "$cleanCountryCode$cleanDigits",
-      "+$cleanCountryCode$cleanDigits"
-    ).distinct()
-
-    for (candidate in candidates) {
-      try {
-        val querySnapshot = db.collection("deleted_accounts")
-          .whereEqualTo("phoneNumber", candidate)
-          .limit(1)
-          .get()
-          .await()
-        val doc = querySnapshot.documents.firstOrNull()
-        if (doc != null) {
-          val data = doc.data ?: continue
-          val user = parseUserProfileData(doc.id, data, countryCode)
-          if (user.name.isNotBlank()) {
-            Log.d(tag, "Found deleted account by phoneNumber field: ${user.name}")
-            return user.copy(isOnboardingCompleted = true)
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Notice checking deleted account by candidate '$candidate': ${e.message}")
-      }
-    }
-
-    // 3. Query by cleanPhone field in deleted_accounts
-    if (cleanDigits.isNotBlank()) {
-      try {
-        val querySnapshot = db.collection("deleted_accounts")
-          .whereEqualTo("cleanPhone", cleanDigits)
-          .limit(1)
-          .get()
-          .await()
-        val doc = querySnapshot.documents.firstOrNull()
-        if (doc != null) {
-          val data = doc.data
-          if (data != null) {
-            val user = parseUserProfileData(doc.id, data, countryCode)
-            if (user.name.isNotBlank()) {
-              Log.d(tag, "Found deleted account by cleanPhone '$cleanDigits': ${user.name}")
-              return user.copy(isOnboardingCompleted = true)
-            }
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Notice checking deleted account by cleanPhone: ${e.message}")
-      }
-    }
-
-    return null
+    return fetchOwnProfile("deleted_accounts", countryCode)
   }
 
   /**
@@ -432,10 +278,10 @@ class FirestoreManager {
     return try {
       val completedProfile = profile.copy(isOnboardingCompleted = true, isAccountDisabled = false)
       // 1. Save user back to users collection
-      syncUserProfile(completedProfile)
+      if (!syncUserProfile(completedProfile)) return false
 
       // 2. Publish back to canonical discovery_profiles
-      publishUserToDiscovery(completedProfile)
+      if (!publishUserToDiscovery(completedProfile)) return false
 
       // 3. Remove entry from deleted_accounts
       permanentlyDeleteFromDeletedAccounts(
@@ -443,9 +289,6 @@ class FirestoreManager {
         phoneNumber = completedProfile.phoneNumber,
         countryCode = completedProfile.countryCode
       )
-
-      Log.d(tag, "Successfully restored user account: ${completedProfile.id} (${completedProfile.name})")
-      true
     } catch (e: Exception) {
       Log.w(tag, "Notice restoring deleted account: ${e.message}")
       false
@@ -458,57 +301,14 @@ class FirestoreManager {
    */
   suspend fun permanentlyDeleteFromDeletedAccounts(userId: String, phoneNumber: String, countryCode: String = "+91"): Boolean {
     val db = firestore ?: return false
-    val cleanDigits = phoneNumber.filter { it.isDigit() }
-    val cleanCountryCode = countryCode.filter { it.isDigit() }
-    val fullWithPlus = if (phoneNumber.startsWith("+")) phoneNumber else "+$cleanCountryCode$cleanDigits"
-
+    if (userId != PhoneAuthManager().currentUserId) return false
     return try {
-      val docIdsToDelete = listOf(
-        userId,
-        "user_$cleanDigits",
-        "deleted_$cleanDigits",
-        "user_$cleanCountryCode$cleanDigits",
-        "deleted_$cleanCountryCode$cleanDigits"
-      ).filter { it.isNotBlank() }.distinct()
-
-      for (id in docIdsToDelete) {
-        try {
-          db.collection("deleted_accounts").document(id).delete().await()
-        } catch (e: Exception) {
-          Log.w("FirestoreManager", "Error deleting from deleted_accounts: ${e.message}")
-        }
-      }
-
-      val candidates = listOf(
-        phoneNumber.trim(),
-        cleanDigits,
-        fullWithPlus,
-        "$cleanCountryCode$cleanDigits",
-        "+$cleanCountryCode$cleanDigits"
-      ).distinct()
-
-      for (cand in candidates) {
-        try {
-          val docs = db.collection("deleted_accounts").whereEqualTo("phoneNumber", cand).get().await()
-          docs.documents.forEach { it.reference.delete() }
-        } catch (e: Exception) {
-          Log.w("FirestoreManager", "Error deleting from deleted_accounts by phoneNumber: ${e.message}")
-        }
-      }
-
-      if (cleanDigits.isNotBlank()) {
-        try {
-          val docs = db.collection("deleted_accounts").whereEqualTo("cleanPhone", cleanDigits).get().await()
-          docs.documents.forEach { it.reference.delete() }
-        } catch (e: Exception) {
-          Log.w("FirestoreManager", "Error deleting from deleted_accounts by cleanPhone: ${e.message}")
-        }
-      }
-
-      Log.d(tag, "Permanently removed previous profile from deleted_accounts")
+      db.runBatch { batch ->
+        batch.delete(db.collection("deleted_accounts").document(userId))
+        batch.delete(db.collection("deleted_ids").document(userId))
+      }.await()
       true
-    } catch (e: Exception) {
-      Log.w(tag, "Notice permanently deleting from deleted_accounts: ${e.message}")
+    } catch (_: Exception) {
       false
     }
   }
@@ -561,89 +361,15 @@ class FirestoreManager {
   }
 
   suspend fun fetchUserByPhone(phoneNumber: String, countryCode: String = "+91"): UserProfile? {
+    return fetchOwnProfile("users", countryCode)
+  }
+
+  private suspend fun fetchOwnProfile(collection: String, countryCode: String): UserProfile? {
+    val uid = PhoneAuthManager().currentUserId ?: return null
     val db = firestore ?: return null
-    val cleanDigits = phoneNumber.filter { it.isDigit() }
-    val cleanCountryCode = countryCode.filter { it.isDigit() }
-    val fullWithPlus = if (phoneNumber.startsWith("+")) phoneNumber else "+$cleanCountryCode$cleanDigits"
-    val fullWithSpace = "$countryCode $phoneNumber"
-
-    // 1. Direct document lookup by predictable document IDs in users collection
-    val docIdsToTry = listOf(
-      "user_$cleanDigits",
-      "user_$cleanCountryCode$cleanDigits",
-      "user_${phoneNumber.trim()}",
-      "user_$fullWithPlus"
-    ).distinct()
-
-    for (docId in docIdsToTry) {
-      try {
-        val doc = db.collection("users").document(docId).get().await()
-        if (doc.exists()) {
-          val data = doc.data
-          if (data != null) {
-            val user = parseUserProfileData(doc.id, data, countryCode)
-            if (user.isOnboardingCompleted && user.name.isNotBlank()) {
-              Log.d(tag, "Firestore fetchUserByPhone found by docId '$docId': ${user.name}")
-              return user
-            }
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Firestore fetchUserByPhone docId '$docId' notice: ${e.message}")
-      }
-    }
-
-    // 2. Query candidates by phoneNumber field in users collection
-    val candidates = listOf(
-      phoneNumber.trim(),
-      cleanDigits,
-      fullWithPlus,
-      fullWithSpace,
-      "$cleanCountryCode$cleanDigits",
-      "+$cleanCountryCode$cleanDigits"
-    ).distinct()
-
-    for (candidate in candidates) {
-      try {
-        val querySnapshot = db.collection("users")
-          .whereEqualTo("phoneNumber", candidate)
-          .limit(1)
-          .get()
-          .await()
-        val doc = querySnapshot.documents.firstOrNull()
-        if (doc != null) {
-          val data = doc.data ?: continue
-          val user = parseUserProfileData(doc.id, data, countryCode)
-          if (user.isOnboardingCompleted && user.name.isNotBlank()) {
-            Log.d(tag, "Firestore fetchUserByPhone found by candidate field '$candidate': ${user.name}")
-            return user
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Firestore fetchUserByPhone candidate '$candidate' notice: ${e.message}")
-      }
-    }
-
-    // 3. Fallback check: Look up dating_pool in case registered as public discovery profile
-    for (docId in docIdsToTry) {
-      try {
-        val doc = db.collection("dating_pool").document(docId).get().await()
-        if (doc.exists()) {
-          val data = doc.data
-          if (data != null) {
-            val user = parseUserProfileData(doc.id, data, countryCode)
-            if (user.name.isNotBlank()) {
-              Log.d(tag, "Firestore fetchUserByPhone found in dating_pool '$docId': ${user.name}")
-              return user.copy(isOnboardingCompleted = true)
-            }
-          }
-        }
-      } catch (e: Exception) {
-        Log.w(tag, "Firestore dating_pool check notice: ${e.message}")
-      }
-    }
-
-    return null
+    val data = db.collection(collection).document(uid)
+      .get(com.google.firebase.firestore.Source.SERVER).await().data ?: return null
+    return parseUserProfileData(uid, data, countryCode).copy(id = uid)
   }
 
   fun observeUserProfile(userId: String): Flow<UserProfile?> = callbackFlow {
@@ -1273,7 +999,7 @@ class FirestoreManager {
 
   /**
    * Blocks a user in Cloud Firestore.
-   * Records the block, removes mutual match, likes, and cleans up messages.
+   * Records the block and removes the mutual match and likes.
    */
   suspend fun blockUser(fromUserId: String, targetUserId: String): Boolean {
     val db = firestore ?: return false
@@ -1304,11 +1030,6 @@ class FirestoreManager {
         Log.w("FirestoreManager", "Error deleting like entries: ${e.message}")
       }
 
-      // Delete canonical chat messages
-      val chatId = getCanonicalChatId(fromUserId, targetUserId)
-      deleteChatMessages(targetUserId, fromUserId)
-
-      Log.d(tag, "User successfully blocked: $fromUserId blocked $targetUserId")
       true
     } catch (e: Exception) {
       Log.w(tag, "Notice blocking user: ${e.message}")
@@ -1339,7 +1060,6 @@ class FirestoreManager {
         "status" to "PENDING_REVIEW"
       )
       db.collection("reports").document(reportId).set(data, SetOptions.merge()).await()
-      Log.d(tag, "Safety report created in cloud: $reportingUserId reported $reportedUserId for $reason")
       true
     } catch (e: Exception) {
       Log.w(tag, "Notice reporting user in cloud: ${e.message}")
@@ -1453,54 +1173,9 @@ class FirestoreManager {
   // Discovery Profiles Real-Time Syncing
   // ==========================================
 
-  suspend fun syncDiscoveryProfiles(profiles: List<DatingProfile>): Boolean {
-    val db = firestore ?: return false
-    return try {
-      val batch = db.batch()
-      profiles.forEach { profile ->
-        val doc = db.collection("discovery_profiles").document(profile.id)
-        val data = mapOf(
-          "id" to profile.id,
-          "name" to profile.name,
-          "age" to profile.age,
-          "occupation" to profile.occupation,
-          "company" to profile.company,
-          "education" to profile.education,
-          "location" to profile.location,
-          "bio" to profile.bio,
-          "photos" to profile.photos,
-          "promptQuestion" to profile.promptQuestion,
-          "promptAnswer" to profile.promptAnswer,
-          "passions" to profile.passions,
-          "zodiac" to profile.zodiac,
-          "height" to profile.height,
-          "datingIntention" to profile.datingIntention,
-          "drinking" to profile.drinking,
-          "smoking" to profile.smoking,
-          "pets" to profile.pets,
-          "anthemSong" to profile.anthemSong,
-          "anthemArtist" to profile.anthemArtist,
-          "isVerified" to profile.isVerified,
-          "likedMe" to profile.likedMe,
-          "updatedAt" to System.currentTimeMillis()
-        )
-        batch.set(doc, data, SetOptions.merge())
-      }
-      batch.commit().await()
-      true
-    } catch (e: Exception) {
-      if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-        Log.w(tag, "Firestore discovery sync notice: Firestore rules are locked. Serving from local database.")
-      } else {
-        Log.w(tag, "Firestore discovery sync notice: ${e.message}")
-      }
-      false
-    }
-  }
-
   suspend fun unpublishUserFromDiscovery(userId: String): Boolean {
     val db = firestore ?: return false
-    if (userId.isBlank()) return false
+    if (userId != PhoneAuthManager().currentUserId) return false
     return try {
       db.collection("discovery_profiles").document(userId).delete().await()
       try {
@@ -1518,20 +1193,20 @@ class FirestoreManager {
 
   suspend fun publishUserToDiscovery(profile: UserProfile): Boolean {
     val db = firestore ?: return false
-    if (profile.isAccountDisabled) {
-      unpublishUserFromDiscovery(profile.id)
-      return true
+    if (profile.id != PhoneAuthManager().currentUserId) return false
+    if (profile.isAccountDisabled || !profile.isOnboardingCompleted || profile.age !in 18..80) {
+      return unpublishUserFromDiscovery(profile.id)
     }
     return try {
-      // CRITICAL: Only publish remote cloud URLs (HTTP/HTTPS) to discovery so all devices can display photos
-      val cloudPhotos = profile.photos.filter { it.startsWith("http://") || it.startsWith("https://") }
+      val cloudPhotos = profile.photos.filter { it.startsWith("https://") }
       val data = mapOf(
         "id" to profile.id,
         "name" to profile.name,
         "age" to profile.age,
         "gender" to profile.gender,
-        "latitude" to profile.latitude,
-        "longitude" to profile.longitude,
+        "isOnboardingCompleted" to true,
+        "latitude" to kotlin.math.round(profile.latitude * 10) / 10,
+        "longitude" to kotlin.math.round(profile.longitude * 10) / 10,
         "occupation" to profile.occupation.ifBlank { "Katkat Member" },
         "company" to profile.education,
         "education" to profile.education,
@@ -1554,7 +1229,7 @@ class FirestoreManager {
         "updatedAt" to System.currentTimeMillis()
       )
       db.collection("discovery_profiles").document(profile.id)
-        .set(data, SetOptions.merge())
+        .set(data)
         .await()
       // Clean up legacy collection "discovery_profile" if a document was created there previously
       try {
@@ -1570,35 +1245,12 @@ class FirestoreManager {
   }
 
   /**
-   * Purges all documents from the erroneous/legacy "discovery_profile" collection,
-   * completely deleting that collection from Firestore so only "discovery_profiles" is used.
-   */
-  suspend fun purgeLegacyDiscoveryProfileCollection(): Boolean {
-    val db = firestore ?: return false
-    return try {
-      val snapshot = db.collection("discovery_profile").get().await()
-      if (!snapshot.isEmpty) {
-        val batch = db.batch()
-        snapshot.documents.forEach { doc ->
-          batch.delete(doc.reference)
-        }
-        batch.commit().await()
-        Log.d(tag, "Successfully purged ${snapshot.size()} document(s) from legacy discovery_profile collection.")
-      }
-      true
-    } catch (e: Exception) {
-      Log.w(tag, "Notice purging legacy discovery_profile: ${e.message}")
-      false
-    }
-  }
-
-  /**
    * Fetches all permanently deleted user IDs to exclude from Discover, Matches, and Chat interactions.
    */
   suspend fun fetchAllDeletedAccountUserIds(): Set<String> {
     val db = firestore ?: return emptySet()
     return try {
-      val docs = db.collection("deleted_accounts").get().await().documents
+      val docs = db.collection("deleted_ids").get().await().documents
       docs.map { it.id }.filter { it.isNotBlank() }.toSet()
     } catch (e: Exception) {
       Log.w(tag, "Notice fetching deleted accounts: ${e.message}")
@@ -1616,7 +1268,7 @@ class FirestoreManager {
       close()
       return@callbackFlow
     }
-    val listener = db.collection("deleted_accounts")
+    val listener = db.collection("deleted_ids")
       .addSnapshotListener { snapshot, error ->
         if (error != null) {
           Log.w(tag, "observeDeletedAccountIds notice: ${error.message}")
@@ -1652,7 +1304,7 @@ class FirestoreManager {
     val db = firestore ?: return emptyList()
     return try {
       val deletedUserIds = fetchAllDeletedAccountUserIds()
-      val snapshot = db.collection("users")
+      val snapshot = db.collection("discovery_profiles")
         .whereEqualTo("isOnboardingCompleted", true)
         .limit(120)
         .get()
@@ -1682,7 +1334,7 @@ class FirestoreManager {
         val privacyMaskedLocation = when {
           candidateDistance in 0.01..1.0 -> "Less than 1 km away"
           candidateDistance > 1.0 -> "${Math.round(candidateDistance)} km away"
-          else -> data["currentLocationCity"] as? String ?: (data["hometown"] as? String ?: "Nearby")
+          else -> data["location"] as? String ?: "Nearby"
         }
 
         val photos = (data["photos"] as? List<*>)?.filterIsInstance<String>()?.filter { it.startsWith("http://") || it.startsWith("https://") } ?: emptyList()
@@ -1690,7 +1342,7 @@ class FirestoreManager {
         DatingProfile(
           id = doc.id,
           name = name,
-          age = (data["age"] as? Number)?.toInt() ?: 0,
+          age = (data["age"] as? Number)?.toInt()?.takeIf { it in 18..80 } ?: return@mapNotNull null,
           gender = data["gender"] as? String ?: "",
           occupation = data["occupation"] as? String ?: "",
           company = data["education"] as? String ?: "",
@@ -1711,7 +1363,7 @@ class FirestoreManager {
           pets = data["pets"] as? String ?: "",
           anthemSong = "",
           anthemArtist = "",
-          isVerified = data["isPhoneVerified"] as? Boolean ?: true,
+          isVerified = data["isVerified"] == true,
           likedMe = false,
           isAccountDisabled = data["isAccountDisabled"] as? Boolean ?: (data["isPaused"] as? Boolean ?: (data["isProfileHidden"] as? Boolean ?: false))
         )
@@ -1734,7 +1386,7 @@ class FirestoreManager {
       return@callbackFlow
     }
 
-    val listener = db.collection("users")
+    val listener = db.collection("discovery_profiles")
       .whereEqualTo("isOnboardingCompleted", true)
       .limit(60)
       .addSnapshotListener { snapshot, error ->
@@ -1759,12 +1411,12 @@ class FirestoreManager {
             DatingProfile(
               id = doc.id,
               name = name,
-              age = (data["age"] as? Number)?.toInt() ?: 0,
+              age = (data["age"] as? Number)?.toInt()?.takeIf { it in 18..80 } ?: return@mapNotNull null,
               gender = data["gender"] as? String ?: "",
               occupation = data["occupation"] as? String ?: "",
               company = data["education"] as? String ?: "",
               education = data["education"] as? String ?: "",
-              location = data["currentLocationCity"] as? String ?: (data["hometown"] as? String ?: "Nearby"),
+              location = data["location"] as? String ?: "Nearby",
               latitude = 0.0,
               longitude = 0.0,
               bio = data["bio"] as? String ?: "",
@@ -1780,7 +1432,7 @@ class FirestoreManager {
               pets = data["pets"] as? String ?: "",
               anthemSong = "",
               anthemArtist = "",
-              isVerified = data["isPhoneVerified"] as? Boolean ?: true,
+              isVerified = data["isVerified"] == true,
               likedMe = false,
               isAccountDisabled = isDisabled || isDeleted,
               isVip = isVip
@@ -1970,7 +1622,6 @@ class FirestoreManager {
     return try {
       val snapshot = db.collection("plans").get().await()
       if (snapshot.isEmpty) {
-        bootstrapSubscriptionPlans(db)
         return com.example.data.model.SubscriptionPlan.defaultPlans()
       }
       val parsed = parsePlansFromSnapshot(snapshot)
@@ -2121,49 +1772,6 @@ class FirestoreManager {
         isBackendProvided = true
       )
     }.sortedBy { it.tier.ordinal }
-  }
-
-  private suspend fun bootstrapSubscriptionPlans(db: FirebaseFirestore) {
-    try {
-      val defaultPlans = com.example.data.model.SubscriptionPlan.defaultPlans()
-      val batch = db.batch()
-      defaultPlans.forEach { plan ->
-        val docId = when (plan.tier) {
-          SubscriptionTier.FREE -> "free"
-          SubscriptionTier.TIER_1 -> "plus"
-          SubscriptionTier.TIER_2 -> "vip"
-        }
-        val docRef = db.collection("plans").document(docId)
-        val data = mapOf(
-          "tier" to docId,
-          "title" to plan.title,
-          "subtitle" to plan.subtitle,
-          "tagline" to plan.tagline,
-          "badge" to plan.badge,
-          "dailySwipes" to plan.dailySwipes,
-          "monthlySwipes" to plan.monthlySwipes,
-          "superLikesPerDay" to plan.superLikesPerDay,
-          "rewindsPerDay" to plan.rewindsPerDay,
-          "priceMonthly" to plan.priceMonthly,
-          "priceMonthlyAmount" to plan.priceMonthlyAmount,
-          "priceYearly" to plan.priceYearly,
-          "priceYearlyAmount" to plan.priceYearlyAmount,
-          "yearlySavings" to plan.yearlySavings,
-          "effectiveMonthlyPrice" to plan.effectiveMonthlyPrice,
-          "savingsPercent" to plan.savingsPercent,
-          "seeWhoLikedYou" to plan.seeWhoLikedYou,
-          "adFree" to plan.adFree,
-          "perks" to plan.perks,
-          "active" to true,
-          "updatedAt" to System.currentTimeMillis()
-        )
-        batch.set(docRef, data, SetOptions.merge())
-      }
-      batch.commit().await()
-      Log.d(tag, "Bootstrapped default plans into 'plans' collection")
-    } catch (e: Exception) {
-      Log.w(tag, "Notice bootstrapping plans: ${e.message}")
-    }
   }
 
   /**

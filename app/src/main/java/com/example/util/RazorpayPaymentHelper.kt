@@ -10,22 +10,9 @@ import org.json.JSONObject
 object RazorpayPaymentHelper {
   private const val TAG = "RazorpayPaymentHelper"
 
-  /**
-   * Retrieves the configured Razorpay Key ID from BuildConfig (injected via .env or AI Studio Secrets).
-   * Falls back to user provided test key if placeholder.
-   */
-  fun getApiKey(): String {
-    val configuredKey = try {
-      BuildConfig.RAZORPAY_KEY_ID
-    } catch (_: Exception) {
-      ""
-    }
-    return if (configuredKey.isNotBlank() && !configuredKey.contains("placeholder", ignoreCase = true)) {
-      configuredKey
-    } else {
-      "rzp_test_SYWvy2aPs56JHZ"
-    }
-  }
+  fun getApiKey(): String = BuildConfig.RAZORPAY_KEY_ID
+    .takeIf { it.startsWith("rzp_") && !it.contains("placeholder", ignoreCase = true) }
+    ?: error("Checkout is not configured")
 
   /**
    * Preloads Razorpay Checkout SDK resources for snappy opening.

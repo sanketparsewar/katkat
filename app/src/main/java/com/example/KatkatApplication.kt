@@ -61,6 +61,11 @@ class KatkatApplication : Application(), ImageLoaderFactory {
       if (FirebaseApp.getApps(this).isEmpty()) {
         FirebaseApp.initializeApp(this)
       }
+      if (BuildConfig.USE_MSG91) {
+        com.google.firebase.appcheck.FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+          com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance()
+        )
+      }
     } catch (t: Throwable) {
       Log.w("KatkatApplication", "FirebaseApp initialization notice: ${t.message}")
     }

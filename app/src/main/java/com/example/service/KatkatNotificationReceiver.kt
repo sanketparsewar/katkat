@@ -85,6 +85,7 @@ class KatkatNotificationReceiver : BroadcastReceiver() {
     val dao = database.datingDao()
     val user = dao.getUserProfileFlow().firstOrNull() ?: return
     if (!user.isOnboardingCompleted || user.id.isBlank()) return
+    if (user.id != com.example.data.remote.PhoneAuthManager().currentUserId) return
     val currentUserId = user.id
 
     val repo = KatkatRepository.getInstance(context)

@@ -1,0 +1,8 @@
+{
+  "name": "katkat-phone-verification",
+  "private": true,
+  "engines": { "node": "22" },
+  "main": "index.js",
+  "scripts": { "test": "node --test" },
+  "dependencies": { "firebase-admin": "^13.0.0", "firebase-functions": "^7.0.0" }
+}

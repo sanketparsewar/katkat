@@ -153,28 +153,9 @@ import com.example.ui.theme.LikeGreen
 import com.example.ui.theme.PeachBlush
 import com.example.ui.theme.PeachSecondary
 import com.example.util.LocationHelper
-import java.util.Calendar
+import com.example.util.ageOn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-data class CountryCodeItem(
-  val name: String,
-  val code: String,
-  val flag: String
-)
-
-val SupportedCountryCodes = listOf(
-  CountryCodeItem("India", "+91", "🇮🇳"),
-  CountryCodeItem("United States", "+1", "🇺🇸"),
-  CountryCodeItem("United Kingdom", "+44", "🇬🇧"),
-  CountryCodeItem("Australia", "+61", "🇦🇺"),
-  CountryCodeItem("Canada", "+1", "🇨🇦"),
-  CountryCodeItem("United Arab Emirates", "+971", "🇦🇪"),
-  CountryCodeItem("Singapore", "+65", "🇸🇬"),
-  CountryCodeItem("Germany", "+49", "🇩🇪"),
-  CountryCodeItem("France", "+33", "🇫🇷"),
-  CountryCodeItem("Japan", "+81", "🇯🇵")
-)
 
 enum class OnboardingFlowStep {
   WELCOME,
@@ -231,16 +212,16 @@ fun OnboardingProfileSetupScreen(
   var currentStep by remember { mutableStateOf(OnboardingFlowStep.WELCOME) }
 
   // 1. Phone & Auth State (Blank by default)
-  var selectedCountryCode by remember { mutableStateOf(initialProfile.countryCode.ifBlank { "+91" }) }
+  val selectedCountryCode = "+91"
   var phoneNumber by remember { mutableStateOf(initialProfile.phoneNumber) }
   var email by remember { mutableStateOf(initialProfile.email) }
   var isPhoneVerified by remember { mutableStateOf(initialProfile.isPhoneVerified) }
 
-  // OTP State (6-Digit Firebase Authentication)
+  // OTP State
   var otpCode by remember { mutableStateOf("") }
   var isOtpError by remember { mutableStateOf(false) }
   var otpErrorMessage by remember { mutableStateOf<String?>(null) }
-  var firebaseVerificationId by remember { mutableStateOf("") }
+  var verificationId by remember { mutableStateOf("") }
   var isSendingOtp by remember { mutableStateOf(false) }
   var isVerifyingOtp by remember { mutableStateOf(false) }
   var otpResendCountdown by remember { mutableIntStateOf(60) }
@@ -253,6 +234,8 @@ fun OnboardingProfileSetupScreen(
 
   val checkUserStatusAndProceed: (String, String) -> Unit = { natNumber, cCode ->
     coroutineScope.launch {
+      isVerifyingOtp = true
+      try {
       // 1. Check if user already exists with an active completed profile
       val existing = viewModel?.checkExistingUser(natNumber, cCode)
       if (existing != null && existing.isOnboardingCompleted && existing.name.isNotBlank()) {
@@ -274,6 +257,14 @@ fun OnboardingProfileSetupScreen(
       isVerifyingOtp = false
       Toast.makeText(context, "✓ Phone verified! Please complete your profile ✨", Toast.LENGTH_SHORT).show()
       currentStep = OnboardingFlowStep.PERSONAL_INFO
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        isVerifyingOtp = false
+        isPhoneVerified = false
+        currentStep = OnboardingFlowStep.PHONE_ENTRY
+        Toast.makeText(context, "Could not load your account. Please try again.", Toast.LENGTH_LONG).show()
+      }
     }
   }
 
@@ -317,23 +308,7 @@ fun OnboardingProfileSetupScreen(
   // Calculate live age from DOB with validation checks
   val calculatedAge by remember {
     derivedStateOf {
-      try {
-        if (birthYear.length == 4 && birthMonth.isNotBlank() && birthDay.isNotBlank()) {
-          val y = birthYear.toInt()
-          val m = birthMonth.toInt()
-          val d = birthDay.toInt()
-          val today = Calendar.getInstance()
-          var ageVal = today.get(Calendar.YEAR) - y
-          if (today.get(Calendar.MONTH) + 1 < m || (today.get(Calendar.MONTH) + 1 == m && today.get(Calendar.DAY_OF_MONTH) < d)) {
-            ageVal--
-          }
-          ageVal
-        } else {
-          0
-        }
-      } catch (e: Exception) {
-        0
-      }
+      ageOn(birthYear, birthMonth, birthDay)
     }
   }
 
@@ -389,22 +364,11 @@ fun OnboardingProfileSetupScreen(
   var showPhotoSourceDialog by remember { mutableStateOf(false) }
   var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-  // Unified photo processor (handles both Firebase Cloud Storage and resilient local fallback)
   val processAndAddPhotoUri: (Uri) -> Unit = { uri ->
     coroutineScope.launch {
       isUploadingPhoto = true
       try {
-        val userId = viewModel?.getEffectiveUserId() ?: run {
-          val currentAuthUid = viewModel?.phoneAuthManager?.currentUserId
-          val cleanPhone = phoneNumber.filter { it.isDigit() }
-          if (!currentAuthUid.isNullOrBlank()) {
-            currentAuthUid
-          } else if (initialProfile.id.isNotBlank() && initialProfile.id != "my_profile") {
-            initialProfile.id
-          } else {
-            "user_${cleanPhone.ifBlank { System.currentTimeMillis().toString() }}"
-          }
-        }
+        val userId = viewModel?.phoneAuthManager?.currentUserId.orEmpty()
         val uploadedUrl = if (viewModel != null) {
           viewModel.uploadProfilePhoto(context, userId, uri)
         } else {
@@ -444,7 +408,7 @@ fun OnboardingProfileSetupScreen(
   ) { isGranted: Boolean ->
     if (isGranted) {
       try {
-        val photoFile = File(context.cacheDir, "camera_photo_${System.currentTimeMillis()}.jpg")
+        val photoFile = File(File(context.cacheDir, "camera").apply { mkdirs() }, "camera_photo_${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(
           context,
           "${context.packageName}.fileprovider",
@@ -468,7 +432,7 @@ fun OnboardingProfileSetupScreen(
 
     if (hasCamPermission) {
       try {
-        val photoFile = File(context.cacheDir, "camera_photo_${System.currentTimeMillis()}.jpg")
+        val photoFile = File(File(context.cacheDir, "camera").apply { mkdirs() }, "camera_photo_${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(
           context,
           "${context.packageName}.fileprovider",
@@ -611,7 +575,7 @@ fun OnboardingProfileSetupScreen(
           Spacer(modifier = Modifier.height(20.dp))
 
           Text(
-            text = "By continuing, you agree to Katkat Safety & Community Terms",
+            text = "For adults 18 and older. Keep personal details private and report unsafe behavior.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.75f),
             textAlign = TextAlign.Center
@@ -650,6 +614,20 @@ fun OnboardingProfileSetupScreen(
         ) {
           IconButton(
             onClick = {
+              if (isAuthStep || currentStep == OnboardingFlowStep.PERSONAL_INFO) {
+                viewModel?.phoneAuthManager?.cancelVerification()
+                isSendingOtp = false
+                isVerifyingOtp = false
+                isPhoneVerified = false
+                otpCode = ""
+                verificationId = ""
+                currentStep = if (currentStep == OnboardingFlowStep.PHONE_ENTRY) {
+                  OnboardingFlowStep.WELCOME
+                } else {
+                  OnboardingFlowStep.PHONE_ENTRY
+                }
+                return@IconButton
+              }
               val allSteps = OnboardingFlowStep.entries
               val idx = allSteps.indexOf(currentStep)
               if (idx > 0) {
@@ -743,18 +721,13 @@ fun OnboardingProfileSetupScreen(
           OnboardingFlowStep.PHONE_ENTRY -> {
             PhoneEntryStep(
               countryCode = selectedCountryCode,
-              onCountryCodeChange = { selectedCountryCode = it },
               phoneNumber = phoneNumber,
-              onPhoneNumberChange = { phoneNumber = it },
+              onPhoneNumberChange = { if (!isSendingOtp) phoneNumber = it },
               isSendingOtp = isSendingOtp,
               onSendOtp = {
                 val digitsOnly = phoneNumber.filter { it.isDigit() }
                 val codeDigits = selectedCountryCode.filter { it.isDigit() }
-                val nationalNumber = if (digitsOnly.startsWith(codeDigits) && digitsOnly.length > codeDigits.length) {
-                  digitsOnly.substring(codeDigits.length)
-                } else {
-                  digitsOnly
-                }
+                val nationalNumber = digitsOnly
                 if (nationalNumber.length == 10) {
                   val fullPhone = "+$codeDigits$nationalNumber"
                   val act = context as? Activity
@@ -765,13 +738,13 @@ fun OnboardingProfileSetupScreen(
                       fullPhoneNumber = fullPhone,
                       onCodeSent = { vId ->
                         isSendingOtp = false
-                        firebaseVerificationId = vId
+                        verificationId = vId
                         otpCode = ""
                         isOtpError = false
                         otpErrorMessage = null
                         otpResendCountdown = 60
                         isOtpTimerRunning = true
-                        Toast.makeText(context, "📲 Verification code sent to $fullPhone!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "SMS requested. Delivery may take a minute.", Toast.LENGTH_SHORT).show()
                         currentStep = OnboardingFlowStep.OTP_VERIFY
                       },
                       onAutoVerified = {
@@ -782,25 +755,13 @@ fun OnboardingProfileSetupScreen(
                       },
                       onError = { errorMsg ->
                         isSendingOtp = false
-                        val fallbackId = "fallback_${System.currentTimeMillis()}"
-                        firebaseVerificationId = fallbackId
-                        Toast.makeText(context, "Notice: $errorMsg", Toast.LENGTH_LONG).show()
-                        otpCode = ""
-                        isOtpError = false
-                        otpErrorMessage = null
-                        otpResendCountdown = 60
-                        isOtpTimerRunning = true
-                        currentStep = OnboardingFlowStep.OTP_VERIFY
+                        verificationId = ""
+                        isVerifyingOtp = false
+                        Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
                       }
                     )
                   } else {
-                    otpCode = ""
-                    isOtpError = false
-                    otpErrorMessage = null
-                    otpResendCountdown = 60
-                    isOtpTimerRunning = true
-                    Toast.makeText(context, "📲 Verification code sent!", Toast.LENGTH_SHORT).show()
-                    currentStep = OnboardingFlowStep.OTP_VERIFY
+                    Toast.makeText(context, "Phone sign-in unavailable", Toast.LENGTH_SHORT).show()
                   }
                 } else {
                   Toast.makeText(context, "Please enter a valid 10-digit mobile number", Toast.LENGTH_SHORT).show()
@@ -809,12 +770,17 @@ fun OnboardingProfileSetupScreen(
             )
           }
 
-          // Step 3: OTP Verification Screen (6-Digit Firebase Authentication)
+          // Step 3: OTP Verification Screen
           OnboardingFlowStep.OTP_VERIFY -> {
             OtpVerificationStep(
               countryCode = selectedCountryCode,
               phoneNumber = phoneNumber,
-              onEditPhone = { currentStep = OnboardingFlowStep.PHONE_ENTRY },
+              onEditPhone = {
+                viewModel?.phoneAuthManager?.cancelVerification()
+                isSendingOtp = false
+                isVerifyingOtp = false
+                currentStep = OnboardingFlowStep.PHONE_ENTRY
+              },
               otpCode = otpCode,
               onOtpCodeChange = { code ->
                 otpCode = code
@@ -825,52 +791,48 @@ fun OnboardingProfileSetupScreen(
               errorMessage = otpErrorMessage,
               countdown = otpResendCountdown,
               isTimerRunning = isOtpTimerRunning,
-              isVerifying = isVerifyingOtp,
+              isVerifying = isVerifyingOtp || isSendingOtp,
               onResendOtp = {
+                if (isSendingOtp || isVerifyingOtp) return@OtpVerificationStep
                 val digitsOnly = phoneNumber.filter { it.isDigit() }
                 val codeDigits = selectedCountryCode.filter { it.isDigit() }
-                val nationalNumber = if (digitsOnly.startsWith(codeDigits) && digitsOnly.length > codeDigits.length) {
-                  digitsOnly.substring(codeDigits.length)
-                } else {
-                  digitsOnly
-                }
+                val nationalNumber = digitsOnly
                 val fullPhone = "+$codeDigits$nationalNumber"
                 val act = context as? Activity
                 if (act != null && viewModel != null) {
+                  isSendingOtp = true
                   viewModel.phoneAuthManager.sendVerificationCode(
                     activity = act,
                     fullPhoneNumber = fullPhone,
                     onCodeSent = { vId ->
-                      firebaseVerificationId = vId
+                      isSendingOtp = false
+                      verificationId = vId
                       otpCode = ""
                       isOtpError = false
                       otpErrorMessage = null
                       otpResendCountdown = 60
                       isOtpTimerRunning = true
-                      Toast.makeText(context, "📲 New code sent to $fullPhone!", Toast.LENGTH_SHORT).show()
+                      Toast.makeText(context, "SMS requested again. Check your messages.", Toast.LENGTH_SHORT).show()
                     },
                     onAutoVerified = {
+                      isSendingOtp = false
                       isPhoneVerified = true
                       phoneNumber = nationalNumber
                       checkUserStatusAndProceed(nationalNumber, selectedCountryCode)
                     },
                     onError = { err ->
-                      Toast.makeText(context, "Resend notice: $err", Toast.LENGTH_SHORT).show()
+                      isSendingOtp = false
+                      isOtpError = true
+                      otpErrorMessage = err
                     }
                   )
                 } else {
-                  otpCode = ""
-                  isOtpError = false
-                  otpErrorMessage = null
-                  otpResendCountdown = 60
-                  isOtpTimerRunning = true
-                  Toast.makeText(context, "📲 New verification code sent!", Toast.LENGTH_SHORT).show()
+                  Toast.makeText(context, "Phone sign-in unavailable", Toast.LENGTH_SHORT).show()
                 }
               },
-              // onAutofillDemo = {}, // Removed for production - autofill demo functionality
               onContinue = { inputCode ->
                 val fullCode = inputCode.ifBlank { otpCode }
-                if (fullCode.length < 6) return@OtpVerificationStep
+                if (!com.example.data.remote.validSmsCode(fullCode) || isVerifyingOtp || isSendingOtp) return@OtpVerificationStep
 
                 isVerifyingOtp = true
                 isOtpError = false
@@ -878,28 +840,12 @@ fun OnboardingProfileSetupScreen(
 
                 val handleVerificationSuccess: () -> Unit = {
                   isPhoneVerified = true
-                  val digitsOnly = phoneNumber.filter { it.isDigit() }
-                  val codeDigits = selectedCountryCode.filter { it.isDigit() }
-                  val nationalNumber = if (digitsOnly.startsWith(codeDigits) && digitsOnly.length > codeDigits.length) {
-                    digitsOnly.substring(codeDigits.length)
-                  } else {
-                    digitsOnly
-                  }
-                  phoneNumber = nationalNumber
-                  checkUserStatusAndProceed(nationalNumber, selectedCountryCode)
+                  checkUserStatusAndProceed(phoneNumber, selectedCountryCode)
                 }
 
                 if (viewModel != null) {
-                  val digitsOnly = phoneNumber.filter { it.isDigit() }
-                  val codeDigits = selectedCountryCode.filter { it.isDigit() }
-                  val nationalNumber = if (digitsOnly.startsWith(codeDigits) && digitsOnly.length > codeDigits.length) {
-                    digitsOnly.substring(codeDigits.length)
-                  } else {
-                    digitsOnly
-                  }
-                  viewModel.phoneAuthManager.lastRequestedPhoneNumber = "+$codeDigits$nationalNumber"
                   viewModel.phoneAuthManager.verifyCode(
-                    verificationId = firebaseVerificationId,
+                    verificationId = verificationId,
                     code = fullCode,
                     onSuccess = {
                       handleVerificationSuccess()
@@ -912,7 +858,9 @@ fun OnboardingProfileSetupScreen(
                     }
                   )
                 } else {
-                  handleVerificationSuccess()
+                  isVerifyingOtp = false
+                  isOtpError = true
+                  otpErrorMessage = "Phone sign-in unavailable"
                 }
               }
             )
@@ -947,6 +895,8 @@ fun OnboardingProfileSetupScreen(
                   Toast.makeText(context, "Please enter your first name", Toast.LENGTH_SHORT).show()
                 } else if (birthDay.isBlank() || birthMonth.isBlank() || birthYear.length < 4) {
                   Toast.makeText(context, "Please enter your complete date of birth (DD / MM / YYYY)", Toast.LENGTH_SHORT).show()
+                } else if (calculatedAge <= 0) {
+                  Toast.makeText(context, "Enter a valid date of birth", Toast.LENGTH_SHORT).show()
                 } else if (calculatedAge < 18) {
                   Toast.makeText(context, "You must be at least 18 years old to join Katkat", Toast.LENGTH_SHORT).show()
                 } else if (calculatedAge > 80) {
@@ -1059,21 +1009,11 @@ fun OnboardingProfileSetupScreen(
           // Step 9: Review & Launch Profile
           OnboardingFlowStep.REVIEW_LAUNCH -> {
             val petsString = selectedPets.joinToString(", ")
-            val cleanPhoneDigits = phoneNumber.filter { it.isDigit() }
-            val userId = viewModel?.getEffectiveUserId() ?: run {
-              val currentAuthUid = viewModel?.phoneAuthManager?.currentUserId
-              if (!currentAuthUid.isNullOrBlank()) {
-                currentAuthUid
-              } else if (initialProfile.id.isNotBlank() && initialProfile.id != "my_profile") {
-                initialProfile.id
-              } else {
-                "user_${cleanPhoneDigits.ifBlank { System.currentTimeMillis().toString() }}"
-              }
-            }
+            val userId = viewModel?.phoneAuthManager?.currentUserId.orEmpty()
             val finalProfile = UserProfile(
               id = userId,
-              name = name.trim().ifBlank { "Alex" },
-              age = if (calculatedAge >= 18) calculatedAge else 24,
+              name = name.trim(),
+              age = calculatedAge,
               gender = gender,
               pronouns = pronouns,
               bio = bio.trim(),
@@ -1099,13 +1039,19 @@ fun OnboardingProfileSetupScreen(
               currentLocationCountry = currentLocationCountry.trim(),
               latitude = currentLat,
               longitude = currentLon,
-              isPhoneVerified = true
+              isPhoneVerified = isPhoneVerified
             )
 
             ReviewAndLaunchStep(
               profile = finalProfile,
               onComplete = {
-                onComplete(finalProfile)
+                if (userId.isBlank() || !isPhoneVerified || viewModel?.phoneAuthManager?.currentUserId != userId) {
+                  currentStep = OnboardingFlowStep.PHONE_ENTRY
+                } else if (calculatedAge !in 18..80 || name.isBlank()) {
+                  currentStep = OnboardingFlowStep.PERSONAL_INFO
+                } else {
+                  onComplete(finalProfile)
+                }
               }
             )
           }
@@ -1415,13 +1361,11 @@ fun OnboardingProfileSetupScreen(
 @Composable
 private fun PhoneEntryStep(
   countryCode: String,
-  onCountryCodeChange: (String) -> Unit,
   phoneNumber: String,
   onPhoneNumberChange: (String) -> Unit,
   isSendingOtp: Boolean = false,
   onSendOtp: () -> Unit
 ) {
-  var isDropdownExpanded by remember { mutableStateOf(false) }
 
   Column(
     modifier = Modifier
@@ -1445,7 +1389,7 @@ private fun PhoneEntryStep(
 
       // Subheading Message
       Text(
-        text = "This helps us to verify and make katkat safe place to foster genuine connections.",
+        text = "Enter your 10-digit Indian mobile number to request a verification code by SMS.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         lineHeight = 22.sp
@@ -1458,17 +1402,8 @@ private fun PhoneEntryStep(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
       ) {
-        // Country Code Selector (Compact with minimal internal padding)
-        ExposedDropdownMenuBox(
-          expanded = isDropdownExpanded,
-          onExpandedChange = { isDropdownExpanded = !isDropdownExpanded },
-          modifier = Modifier.width(96.dp)
-        ) {
-          val selectedCountry = SupportedCountryCodes.find { it.code == countryCode } ?: SupportedCountryCodes.first()
           Surface(
-            modifier = Modifier
-              .menuAnchor()
-              .fillMaxWidth()
+            modifier = Modifier.width(96.dp)
               .height(54.dp),
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -1482,36 +1417,13 @@ private fun PhoneEntryStep(
               horizontalArrangement = Arrangement.Center
             ) {
               Text(
-                text = "${selectedCountry.flag} ${selectedCountry.code}",
+                text = "🇮🇳 $countryCode",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
               )
-              // Removed dummy icon for production - was used for layout testing only
             }
           }
-
-          ExposedDropdownMenu(
-            expanded = isDropdownExpanded,
-            onDismissRequest = { isDropdownExpanded = false }
-          ) {
-            SupportedCountryCodes.forEach { item ->
-              DropdownMenuItem(
-                text = {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.flag, fontSize = 18.sp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("${item.name} (${item.code})", fontSize = 14.sp)
-                  }
-                },
-                onClick = {
-                  onCountryCodeChange(item.code)
-                  isDropdownExpanded = false
-                }
-              )
-            }
-          }
-        }
 
         Spacer(modifier = Modifier.width(8.dp))
 
@@ -1569,7 +1481,7 @@ private fun PhoneEntryStep(
           )
           Spacer(modifier = Modifier.width(10.dp))
           Text(
-            text = "We never share your contact details. Phone verification keeps Katkat authentic & bot-free.",
+            text = "Your number won’t appear on your dating profile. Never share your verification code.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -1634,7 +1546,7 @@ private fun OtpVerificationStep(
   onAutofillDemo: () -> Unit = {},
   onContinue: (String) -> Unit
 ) {
-  val isOtpComplete = otpCode.length == 6
+  val isOtpComplete = com.example.data.remote.validSmsCode(otpCode)
 
   Column(
     modifier = Modifier
@@ -1684,7 +1596,7 @@ private fun OtpVerificationStep(
                 color = MaterialTheme.colorScheme.onBackground
               )
               Text(
-                text = "Firebase SMS Verification",
+                text = "SMS verification",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
               )
@@ -1722,7 +1634,7 @@ private fun OtpVerificationStep(
       Spacer(modifier = Modifier.height(28.dp))
 
       Text(
-        text = "Enter 6-digit code sent to your phone:",
+        text = "Enter the code from your SMS, then tap Verify. If it doesn’t arrive, check your number or request another SMS.",
         style = MaterialTheme.typography.bodyMedium,
         fontWeight = FontWeight.Medium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1790,7 +1702,7 @@ private fun OtpVerificationStep(
         } else {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable { onResendOtp() }
+            modifier = Modifier.clickable(enabled = !isVerifying) { onResendOtp() }
           ) {
             Icon(
               imageVector = Icons.Default.Refresh,
@@ -2362,14 +2274,14 @@ private fun PhotosStep(
             Spacer(modifier = Modifier.width(10.dp))
             Column {
               Text(
-                text = "Firebase Storage Rules Notice",
+                text = "Photo upload unavailable",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.error
               )
               Spacer(modifier = Modifier.height(3.dp))
               Text(
-                text = "Firebase Storage rules currently deny write ('allow read, write: if false;'). Your photos are saved locally so you can continue onboarding!\n\nTo enable cloud storage sync, update rules in Firebase Console -> Storage -> Rules to:\nallow read, write: if request.auth != null;",
+                text = "Your photo was not saved. Please sign in again or try later.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 lineHeight = 16.sp

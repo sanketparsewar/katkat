@@ -5,9 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
-import com.example.KatkatApplication
-import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageMetadata
@@ -26,242 +23,45 @@ import java.util.UUID
  */
 class FirebaseStorageManager {
   private val tag = "FirebaseStorageManager"
-  private val defaultBucket = "mobile-app-be8a4.firebasestorage.app"
 
   var lastErrorMessage: String? = null
     private set
 
-  var lastUploadWasFallback: Boolean = false
+  var hasStoragePermissionError = false
     private set
 
-  var hasStoragePermissionError: Boolean = false
-    private set
+  val isAvailable get() = runCatching { FirebaseStorage.getInstance() }.isSuccess
 
-  private fun getStorage(context: Context? = null): FirebaseStorage? {
-    return try {
-      val ctx = context ?: try { KatkatApplication.appContext } catch (_: Throwable) { null }
-      val app = if (ctx != null) {
-        if (FirebaseApp.getApps(ctx).isEmpty()) {
-          FirebaseApp.initializeApp(ctx)
-        } else {
-          FirebaseApp.getInstance()
-        }
-      } else {
-        try { FirebaseApp.getInstance() } catch (_: Throwable) { null }
-      }
+  suspend fun uploadProfileImage(context: Context, userId: String, imageUri: Uri): String =
+    withContext(Dispatchers.IO) { upload(userId, compressImageUriToBytes(context, imageUri)) }
 
-      if (app != null) {
-        try {
-          // Standard: Use bucket defined in google-services.json
-          FirebaseStorage.getInstance(app)
-        } catch (_: Throwable) {
-          try {
-            FirebaseStorage.getInstance(app, "gs://$defaultBucket")
-          } catch (_: Throwable) {
-            FirebaseStorage.getInstance(app, defaultBucket)
-          }
-        }
-      } else {
-        try {
-          FirebaseStorage.getInstance()
-        } catch (_: Throwable) {
-          FirebaseStorage.getInstance("gs://$defaultBucket")
-        }
-      }
-    } catch (e: Throwable) {
-      Log.w(tag, "Firebase Storage instance error: ${e.message}")
-      null
-    }
-  }
+  suspend fun uploadBitmap(context: Context, userId: String, bitmap: Bitmap): String =
+    withContext(Dispatchers.IO) { upload(userId, compressBitmapToBytes(bitmap)) }
 
-  val isAvailable: Boolean
-    get() = getStorage() != null
-
-  /**
-   * Ensures an active Firebase Auth session exists so Storage security rules
-   * allowing authenticated read/write succeed.
-   */
-  private suspend fun ensureAuth() {
-    try {
-      val auth = FirebaseAuth.getInstance()
-      if (auth.currentUser == null) {
-        auth.signInAnonymously().await()
-        Log.d(tag, "Authenticated session established for Storage: ${auth.currentUser?.uid}")
-      }
-    } catch (e: Throwable) {
-      Log.w(tag, "Firebase Auth session notice: ${e.message}")
-    }
-  }
-
-  /**
-   * Uploads an image from a content/file URI to Firebase Cloud Storage.
-   * Returns the cloud HTTPS download URL, or an empty string if upload fails.
-   */
-  suspend fun uploadProfileImage(context: Context, userId: String, imageUri: Uri): String = withContext(Dispatchers.IO) {
+  private suspend fun upload(userId: String, bytes: ByteArray?): String {
+    hasStoragePermissionError = false
     lastErrorMessage = null
-    lastUploadWasFallback = false
-    val uriString = imageUri.toString()
-    // Already a remote cloud URL (e.g., https://...)
-    if (uriString.startsWith("http://") || uriString.startsWith("https://")) {
-      return@withContext uriString
-    }
-
-    ensureAuth()
-    val storageInstance = getStorage(context)
-    val bytes = compressImageUriToBytes(context, imageUri)
     if (bytes == null || bytes.isEmpty()) {
-      val msg = "Unable to process selected photo. Please try a different image."
-      lastErrorMessage = msg
-      Log.e(tag, "Failed to read image bytes from URI: $imageUri")
-      return@withContext ""
+      lastErrorMessage = "Could not read this photo. Try another photo."
+      return ""
     }
-
-    val cleanUserId = userId.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { "user_${System.currentTimeMillis()}" }
-    val fileName = "photo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
-
-    if (storageInstance != null) {
-      // Primary path: users/{userId}/photos/{fileName}
-      // Fallback path: photos/{fileName} (in case security rules target root photos folder)
-      val pathsToTry = listOf(
-        storageInstance.reference.child("users").child(cleanUserId).child("photos").child(fileName),
-        storageInstance.reference.child("photos").child(fileName)
-      )
-
-      val metadata = StorageMetadata.Builder()
-        .setContentType("image/jpeg")
-        .build()
-
-      for (photoRef in pathsToTry) {
-        try {
-          photoRef.putBytes(bytes, metadata).await()
-          val downloadUrl = photoRef.downloadUrl.await().toString()
-          Log.d(tag, "✓ Uploaded image to Firebase Cloud Storage at ${photoRef.path}: $downloadUrl")
-          lastErrorMessage = null
-          return@withContext downloadUrl
-        } catch (e: StorageException) {
-          if (e.errorCode == StorageException.ERROR_NOT_AUTHORIZED) {
-            hasStoragePermissionError = true
-          }
-          val userFriendlyMsg = when (e.errorCode) {
-            StorageException.ERROR_NOT_AUTHORIZED ->
-              "Permission denied by Firebase Storage. Ensure Storage rules allow write or enable Anonymous Auth in Firebase Console."
-            StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
-              "Upload timed out. Please check your internet connection."
-            StorageException.ERROR_QUOTA_EXCEEDED ->
-              "Firebase Storage quota exceeded."
-            StorageException.ERROR_BUCKET_NOT_FOUND ->
-              "Firebase Storage bucket '$defaultBucket' not found."
-            else ->
-              e.localizedMessage ?: "Upload error (code ${e.errorCode})"
-          }
-          lastErrorMessage = userFriendlyMsg
-          Log.w(tag, "Upload attempt failed at ${photoRef.path}: $userFriendlyMsg", e)
-        } catch (e: Throwable) {
-          lastErrorMessage = e.localizedMessage ?: "Failed to upload to cloud storage"
-          Log.e(tag, "Unexpected upload error at ${photoRef.path}: ${e.message}", e)
-        }
-      }
-    } else {
-      lastErrorMessage = "Firebase Storage instance unavailable."
+    if (userId.isBlank() || PhoneAuthManager().currentUserId != userId) {
+      lastErrorMessage = "Sign in again before uploading a photo."
+      return ""
     }
-
-    // Resilient fallback: Save image locally so the user is never blocked by Storage rules
-    val fallbackUri = saveBytesToLocalFile(context, bytes, fileName)
-    if (fallbackUri.isNotBlank()) {
-      lastUploadWasFallback = true
-      Log.i(tag, "Saved photo to local app storage fallback: $fallbackUri")
-      return@withContext fallbackUri
-    }
-
-    ""
-  }
-
-  /**
-   * Uploads a Bitmap directly to Firebase Cloud Storage.
-   * Returns the cloud HTTPS download URL, or an empty string if upload fails.
-   */
-  suspend fun uploadBitmap(context: Context, userId: String, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
-    lastErrorMessage = null
-    lastUploadWasFallback = false
-    ensureAuth()
-    val bytes = compressBitmapToBytes(bitmap)
-    if (bytes.isEmpty()) {
-      val msg = "Unable to process camera image."
-      lastErrorMessage = msg
-      Log.e(tag, "Failed to compress bitmap")
-      return@withContext ""
-    }
-
-    val cleanUserId = userId.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { "user_${System.currentTimeMillis()}" }
-    val fileName = "photo_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
-    val storageInstance = getStorage(context)
-
-    if (storageInstance != null) {
-      val pathsToTry = listOf(
-        storageInstance.reference.child("users").child(cleanUserId).child("photos").child(fileName),
-        storageInstance.reference.child("photos").child(fileName)
-      )
-
-      val metadata = StorageMetadata.Builder()
-        .setContentType("image/jpeg")
-        .build()
-
-      for (photoRef in pathsToTry) {
-        try {
-          photoRef.putBytes(bytes, metadata).await()
-          val downloadUrl = photoRef.downloadUrl.await().toString()
-          Log.d(tag, "✓ Uploaded bitmap to Firebase Cloud Storage at ${photoRef.path}: $downloadUrl")
-          lastErrorMessage = null
-          return@withContext downloadUrl
-        } catch (e: StorageException) {
-          if (e.errorCode == StorageException.ERROR_NOT_AUTHORIZED) {
-            hasStoragePermissionError = true
-          }
-          val userFriendlyMsg = when (e.errorCode) {
-            StorageException.ERROR_NOT_AUTHORIZED ->
-              "Permission denied by Firebase Storage. Ensure Storage rules allow write or enable Anonymous Auth in Firebase Console."
-            StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
-              "Upload timed out. Please check your internet connection."
-            StorageException.ERROR_QUOTA_EXCEEDED ->
-              "Firebase Storage quota exceeded."
-            StorageException.ERROR_BUCKET_NOT_FOUND ->
-              "Firebase Storage bucket '$defaultBucket' not found."
-            else ->
-              e.localizedMessage ?: "Upload error (code ${e.errorCode})"
-          }
-          lastErrorMessage = userFriendlyMsg
-          Log.w(tag, "Upload attempt failed at ${photoRef.path}: $userFriendlyMsg", e)
-        } catch (e: Throwable) {
-          lastErrorMessage = e.localizedMessage ?: "Failed to upload to cloud storage"
-          Log.e(tag, "Unexpected upload error at ${photoRef.path}: ${e.message}", e)
-        }
-      }
-    } else {
-      lastErrorMessage = "Firebase Storage instance unavailable."
-    }
-
-    // Resilient fallback: Save image locally so the user is never blocked by Storage rules
-    val fallbackUri = saveBytesToLocalFile(context, bytes, fileName)
-    if (fallbackUri.isNotBlank()) {
-      lastUploadWasFallback = true
-      Log.i(tag, "Saved bitmap to local app storage fallback: $fallbackUri")
-      return@withContext fallbackUri
-    }
-
-    ""
-  }
-
-  private fun saveBytesToLocalFile(context: Context, bytes: ByteArray, fileName: String): String {
     return try {
-      val photosDir = java.io.File(context.filesDir, "profile_photos")
-      if (!photosDir.exists()) {
-        photosDir.mkdirs()
-      }
-      val destFile = java.io.File(photosDir, fileName)
-      destFile.outputStream().use { it.write(bytes) }
-      Uri.fromFile(destFile).toString()
+      val photo = FirebaseStorage.getInstance().reference
+        .child("users").child(userId).child("photos").child("${UUID.randomUUID()}.jpg")
+      val metadata = StorageMetadata.Builder().setContentType("image/jpeg").build()
+      photo.putBytes(bytes, metadata).await()
+      val url = photo.downloadUrl.await()
+      check(url.scheme == "https")
+      url.toString()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
     } catch (e: Exception) {
-      Log.e(tag, "Failed to save local photo fallback: ${e.message}", e)
+      hasStoragePermissionError = (e as? StorageException)?.errorCode == StorageException.ERROR_NOT_AUTHORIZED
+      lastErrorMessage = "Photo upload failed. Please try again."
       ""
     }
   }

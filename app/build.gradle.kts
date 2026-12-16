@@ -19,6 +19,8 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    val useMsg91 = providers.gradleProperty("katkatMsg91").orNull?.toBooleanStrict() ?: true
+    buildConfigField("boolean", "USE_MSG91", useMsg91.toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -31,12 +33,6 @@ android {
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
   }
 
   buildTypes {
@@ -46,7 +42,6 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
-    debug { signingConfig = signingConfigs.getByName("debugConfig") }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -69,6 +64,8 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("RAZORPAY_KEY_SECRET")
+  ignoreList.add(".*(AUTH_KEY|WIDGET_TOKEN|WIDGET_ID|KATKAT_LIMIT_KEY).*")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -104,6 +101,8 @@ dependencies {
   // Firestore dependency for cloud syncing
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
+  implementation("com.google.firebase:firebase-functions")
+  implementation("com.google.firebase:firebase-appcheck-playintegrity")
   implementation(libs.firebase.storage)
 
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
